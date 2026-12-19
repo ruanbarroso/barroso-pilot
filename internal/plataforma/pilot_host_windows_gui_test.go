@@ -31,11 +31,11 @@ var (
 const guiCor = 0x00FF00FF // COLORREF magenta: R=255,G=0,B=255
 
 type guiEv struct {
-	msg    uint32
-	x, y   int
-	dado   int
-	tecla  rune
-	tempo  time.Time
+	msg   uint32
+	x, y  int
+	dado  int
+	tecla rune
+	tempo time.Time
 }
 
 var gui struct {
@@ -152,7 +152,10 @@ func TestHostWindowsGUI(t *testing.T) {
 	}
 	var sess uint32
 	windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &sess)
-	t.Logf("sessão=%d integridade=%v", sess, func() any { v, e := phIntegridadeToken(windows.GetCurrentProcessToken()); return fmt.Sprintf("%#x %v", v, e) }())
+	t.Logf("sessão=%d integridade=%v", sess, func() any {
+		v, e := phIntegridadeToken(windows.GetCurrentProcessToken())
+		return fmt.Sprintf("%#x %v", v, e)
+	}())
 	if sess == 0 {
 		t.Skip("sessão 0: sem tela")
 	}
@@ -261,7 +264,16 @@ func TestHostWindowsGUI(t *testing.T) {
 		}
 	}
 
+	// Só injeta se a janela de teste ainda é o foco e a janela do topo no ponto.
+	cerca := func(t *testing.T) {
+		t.Helper()
+		if f, _, _ := procGetForegroundWindow.Call(); f != gui.hwnd || phJanelaEm(cx, cy) != gui.hwnd {
+			t.Skipf("a janela de teste perdeu o foco/topo: não injeto")
+		}
+	}
+
 	t.Run("mover+clicar", func(t *testing.T) {
+		cerca(t)
 		drenar()
 		guiLimpar()
 		if err := h.Mover(cx-200, cy-100); err != nil {
@@ -309,6 +321,7 @@ func TestHostWindowsGUI(t *testing.T) {
 	})
 
 	t.Run("rolar+arrastar", func(t *testing.T) {
+		cerca(t)
 		guiLimpar()
 		if err := h.Rolar(cx, cy, 0, 2); err != nil {
 			t.Fatal(err)
@@ -342,10 +355,7 @@ func TestHostWindowsGUI(t *testing.T) {
 	})
 
 	t.Run("digitar+teclas", func(t *testing.T) {
-		// O clique anterior ativou a janela de teste; só digito se for ela.
-		if f, _, _ := procGetForegroundWindow.Call(); f != gui.hwnd {
-			t.Skipf("a janela de teste não tem o foco (%#x): não digito", f)
-		}
+		cerca(t) // o clique anterior ativou a janela de teste; só digito se for ela
 		drenar()
 		guiLimpar()
 		if err := h.Digitar("bp-é😀\n"); err != nil {
@@ -362,6 +372,7 @@ func TestHostWindowsGUI(t *testing.T) {
 		if len(got) < 5 || string(got[:4]) != "bp-é" {
 			t.Errorf("texto recebido: %q", string(got))
 		}
+		cerca(t)
 		guiLimpar()
 		if err := h.Teclas("shift+a"); err != nil {
 			t.Fatal(err)
@@ -377,6 +388,7 @@ func TestHostWindowsGUI(t *testing.T) {
 			t.Errorf("shift+a gerou %q", c)
 		}
 		// Escape injetado pelo Pilot não pode contar como Esc do usuário.
+		cerca(t)
 		drenar()
 		if err := h.Teclas("escape"); err != nil {
 			t.Fatal(err)

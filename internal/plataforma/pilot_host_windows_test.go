@@ -33,6 +33,9 @@ func TestPhNosso(t *testing.T) {
 	if !phNosso(true, phMarca) {
 		t.Error("evento injetado com a nossa marca deve ser descartado")
 	}
+	if !phNosso(true, phMarca&0xFFFFFFFF) {
+		t.Error("o hook de mouse só entrega 32 bits")
+	}
 	if phNosso(true, 0) || phNosso(true, phMarca+1) {
 		t.Error("injeção de outro programa conta como usuário")
 	}

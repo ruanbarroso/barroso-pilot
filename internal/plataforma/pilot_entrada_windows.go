@@ -29,7 +29,10 @@ import (
 // não viu, o observador é dado como morto: o host recusa agir, avisa o agente
 // com um evento de botão (que pausa a ação em curso) e reinstala o hook.
 
-var phMarca = uintptr(uint64(0x42504C54)<<32 | uint64(windows.GetCurrentProcessId()))
+// phMarca vai em dwExtraInfo de cada evento injetado. O hook de mouse do
+// Windows entrega só os 32 bits baixos desse campo (medido no Windows 11
+// build 26300), então a marca e a comparação usam 32 bits: pid xor constante.
+var phMarca = uintptr(windows.GetCurrentProcessId() ^ 0x42504C54)
 
 const (
 	phWhMouseLL = 14
@@ -89,7 +92,9 @@ func phAtrasado(sistema, hook uint32) bool {
 }
 
 // phNosso diz se o evento foi injetado por este processo.
-func phNosso(injetado bool, extra uintptr) bool { return injetado && extra == phMarca }
+func phNosso(injetado bool, extra uintptr) bool {
+	return injetado && uint32(extra) == uint32(phMarca)
+}
 
 func phNomeTecla(vk uint32) string {
 	switch vk {
