@@ -1,0 +1,48 @@
+{
+  "base_version": "v0.1.0",
+  "suffix": "bp",
+  "title": "Barroso Pilot",
+  "notes": "Barroso Pilot: assistente de voz que ve a tela e guia voce, usando os modelos do Barroso Keys (chave bk-). Defina PILOT_API_KEY. Windows: execute barroso-pilot-windows-amd64.exe --install em um terminal de Administrador. macOS: ./barroso-pilot-darwin-arm64 --install. Linux (sessao X11): PILOT_API_KEY=bk-... ./barroso-pilot-linux-amd64 --install. Projeto independente, nao afiliado a OpenAI. https://pilot.barroso.tec.br",
+  "version_var": "main.Versao",
+  "vet": true,
+  "targets": [
+    {
+      "package": "./cmd/barroso-pilot",
+      "name": "barroso-pilot-windows-amd64.exe",
+      "goos": "windows",
+      "goarch": "amd64",
+      "gui": true
+    },
+    {
+      "package": "./cmd/barroso-pilot",
+      "name": "barroso-pilot-windows-arm64.exe",
+      "goos": "windows",
+      "goarch": "arm64",
+      "gui": true
+    },
+    {
+      "package": "./cmd/barroso-pilot",
+      "name": "barroso-pilot-darwin-arm64",
+      "goos": "darwin",
+      "goarch": "arm64"
+    },
+    {
+      "package": "./cmd/barroso-pilot",
+      "name": "barroso-pilot-darwin-amd64",
+      "goos": "darwin",
+      "goarch": "amd64"
+    },
+    {
+      "package": "./cmd/barroso-pilot",
+      "name": "barroso-pilot-linux-amd64",
+      "goos": "linux",
+      "goarch": "amd64"
+    },
+    {
+      "package": "./cmd/barroso-pilot",
+      "name": "barroso-pilot-linux-arm64",
+      "goos": "linux",
+      "goarch": "arm64"
+    }
+  ]
+}
