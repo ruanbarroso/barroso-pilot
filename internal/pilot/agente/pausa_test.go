@@ -1,0 +1,127 @@
+package agente
+
+import (
+	"context"
+	"image"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/sessao"
+)
+
+// hostFalso registra o que o agente injeta e devolve um ponteiro programável.
+type hostFalso struct {
+	mu      sync.Mutex
+	px, py  int
+	cliques int
+	barra   host.Estado
+	ev      chan host.Evento
+}
+
+func (h *hostFalso) Tamanho() (int, int) { return 1000, 1000 }
+func (h *hostFalso) Capturar() (*image.RGBA, error) {
+	return image.NewRGBA(image.Rect(0, 0, 100, 100)), nil
+}
+func (h *hostFalso) Ponteiro() (int, int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.px, h.py, nil
+}
+func (h *hostFalso) Mover(x, y int) error { return nil }
+func (h *hostFalso) Clicar(x, y int, b host.Botao, n int) error {
+	h.mu.Lock()
+	h.cliques++
+	h.mu.Unlock()
+	return nil
+}
+func (h *hostFalso) Arrastar(a, b, c, d int) error { return nil }
+func (h *hostFalso) Rolar(x, y, dx, dy int) error  { return nil }
+func (h *hostFalso) Digitar(string) error          { return nil }
+func (h *hostFalso) Teclas(string) error           { return nil }
+func (h *hostFalso) Abrir(string) error            { return nil }
+func (h *hostFalso) Cursor(int, int, bool)         {}
+func (h *hostFalso) Marcar(host.Marca)             {}
+func (h *hostFalso) Limpar()                       {}
+func (h *hostFalso) Barra(e host.Estado, _ string) { h.mu.Lock(); h.barra = e; h.mu.Unlock() }
+func (h *hostFalso) Eventos() <-chan host.Evento   { return h.ev }
+func (h *hostFalso) Fechar()                       {}
+
+func novoTeste() (*Agente, *hostFalso) {
+	h := &hostFalso{ev: make(chan host.Evento, 8)}
+	return Novo(Config{Host: h, Modo: politica.Dirige}), h
+}
+
+func clicar() sessao.Chamada {
+	return sessao.Chamada{ID: "1", Nome: "act", Args: map[string]any{"action": "click", "x": 500.0, "y": 500.0, "what": "botão"}}
+}
+
+func TestEscDuasVezesPausaERecusaAcao(t *testing.T) {
+	a, h := novoTeste()
+	a.tratarEvento(host.Evento{Tipo: host.TeclaDesceu, Tecla: "escape"})
+	if a.pausado {
+		t.Fatal("um Esc só não pausa")
+	}
+	a.tratarEvento(host.Evento{Tipo: host.TeclaDesceu, Tecla: "escape"})
+	if !a.pausado || h.barra != host.Pausado {
+		t.Fatalf("Esc 2x deve pausar (pausado=%v barra=%v)", a.pausado, h.barra)
+	}
+	r := a.agirSemMarca(context.Background(), clicar())
+	if ok, _ := r["ok"].(bool); ok || h.cliques != 0 {
+		t.Fatalf("ação depois do Esc 2x deve ser recusada: %v cliques=%d", r, h.cliques)
+	}
+}
+
+func TestMouseDoUsuarioPausa(t *testing.T) {
+	a, h := novoTeste()
+	a.arb.Esperar(100, 100)
+	a.mu.Lock()
+	a.agindoAte = time.Now().Add(10 * time.Second)
+	a.mu.Unlock()
+	h.mu.Lock()
+	h.px, h.py = 100, 100
+	h.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.laçoMouse(ctx)
+	time.Sleep(200 * time.Millisecond)
+	if a.pausado {
+		t.Fatal("ponteiro onde o agente deixou não pausa")
+	}
+	h.mu.Lock()
+	h.px, h.py = 400, 300
+	h.mu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+	a.mu.Lock()
+	p := a.pausado
+	a.mu.Unlock()
+	if !p {
+		t.Fatal("mexer no mouse durante a ação deve pausar")
+	}
+}
+
+func TestTecladoDoUsuarioDuranteAcaoPausa(t *testing.T) {
+	a, _ := novoTeste()
+	a.mu.Lock()
+	a.agindoAte = time.Now().Add(5 * time.Second)
+	a.mu.Unlock()
+	a.tratarEvento(host.Evento{Tipo: host.TeclaDesceu, Tecla: "outra"})
+	if !a.pausado {
+		t.Fatal("tecla do usuário durante a ação deve pausar")
+	}
+}
+
+func TestMouseParadoSemAcaoNaoPausa(t *testing.T) {
+	a, h := novoTeste()
+	a.arb.Esperar(100, 100)
+	h.px, h.py = 700, 700
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.laçoMouse(ctx)
+	time.Sleep(250 * time.Millisecond)
+	if a.pausado {
+		t.Fatal("fora de uma ação o mouse do usuário é livre")
+	}
+}

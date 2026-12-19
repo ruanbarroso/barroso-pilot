@@ -1,8 +1,9 @@
 //go:build windows || darwin || linux
 
-// barroso-pilot: ditado por voz ao vivo. Segure Ctrl+Alt (esquerdos) e fale;
-// solte e o texto é digitado onde está o cursor. Dois toques rápidos travam a
-// gravação; um toque encerra.
+// barroso-pilot: copiloto de computador por voz. Dois toques em Ctrl+Alt
+// (esquerdos) abrem a sessão: o Pilot ouve, vê a tela, aponta e age conforme o
+// modo (guia, simulação, dirige). Esc 2x pausa. O ditado antigo (segure
+// Ctrl+Alt e fale) continua em --ditado.
 package main
 
 import (
@@ -50,6 +51,7 @@ func run() int {
 	pilotAudio := flag.String("pilot-audio", "", "diagnóstico: usa este PCM s16le 16 kHz como microfone")
 	pilotTexto := flag.String("pilot-texto", "", "diagnóstico: manda este pedido digitado ao abrir a sessão")
 	pilotTempo := flag.Duration("pilot-tempo", 0, "diagnóstico: encerra a sessão depois deste tempo")
+	ditado := flag.Bool("ditado", false, "modo antigo: só ditado por voz (segure Ctrl+Alt), sem o copiloto")
 	flag.Parse()
 	if *pilot {
 		_ = os.MkdirAll(config.Home(), 0o700)
@@ -114,6 +116,9 @@ func run() int {
 	}
 
 	pref := config.Carregar()
+	if !*ditado && *arquivo == "" {
+		return rodarComAtalho(log, pref, Versao)
+	}
 	dest, err := config.Resolver(pref)
 	if err != nil {
 		mostrarErro(log, "Não foi possível iniciar o Barroso Pilot", err)

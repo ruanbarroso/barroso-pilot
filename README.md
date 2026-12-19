@@ -1,10 +1,27 @@
 # Barroso Pilot
 
-Assistente de voz que usa os modelos do [Barroso Keys](https://keys.barroso.tec.br) (gateway BK). Código aberto, licença MIT.
+Copiloto de computador por voz, no estilo do Skydive da OpenAI, usando os modelos do [Barroso Keys](https://keys.barroso.tec.br) (gateway BK) com a sua chave `bk-...`. Você fala, o Pilot vê a tela, mostra onde clicar e, se você deixar, faz. Código aberto, licença MIT.
 
 Projeto independente. Não é afiliado, patrocinado nem endossado pela OpenAI.
 
-> Estado: pré-lançamento (`-bp.N`). O binário já instala, atualiza e fala com o gateway. A visão de tela e o modo guia estão em desenvolvimento.
+## Como usar
+
+Dois toques rápidos em Ctrl+Alt (esquerdos) abrem a sessão; dois toques de novo fecham. Fale normalmente.
+
+| Modo | O que faz |
+|---|---|
+| `guia` | Aponta e desenha na tela. Nunca clica nem digita. |
+| `simulacao` | Mostra o que faria, sem executar. |
+| `dirige` (padrão) | Clica, digita e rola. Pede "sim" falado (ou Enter) antes de enviar, pagar, apagar e comandos perigosos. |
+
+Esc duas vezes para tudo. Mexer no mouse ou digitar durante uma ação pausa o Pilot. O modo vem de `pilot_mode` em `~/.barroso-pilot/config.json` ou de `--modo`. `barroso-pilot --pilot` abre uma sessão agora, sem atalho. O ditado antigo continua em `--ditado`.
+
+## O que funciona hoje
+
+- Linux em sessão X11: ouvir, ver a tela, apontar, clicar, digitar, rolar, overlay e barra de estado. Provado em Xvfb com um app de teste (pedido falado, clique real, confirmação falada, modo guia, digitação).
+- Windows e macOS: o binário compila, instala e atualiza, mas ainda não captura a tela nem age. O Pilot avisa e não abre a sessão.
+- Wayland: não suportado.
+- Esc 2x e pausa por mouse estão cobertos por testes automáticos com um host simulado. Não foram provados com mouse e teclado físicos.
 
 Site e instaladores: https://pilot.barroso.tec.br
 

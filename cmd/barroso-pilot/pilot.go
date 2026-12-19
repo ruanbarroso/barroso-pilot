@@ -24,6 +24,13 @@ import (
 // rodarPilot abre uma sessão do copiloto e fica nela até Ctrl+C, Esc 2x
 // seguido de silêncio longo, ou a conexão não voltar.
 func rodarPilot(log io.Writer, modo, audio, texto string, espera time.Duration) int {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	return rodarPilotCtx(ctx, log, modo, audio, texto, espera)
+}
+
+// rodarPilotCtx roda uma sessão até ctx terminar.
+func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string, espera time.Duration) int {
 	dest, err := config.Resolver(config.Carregar())
 	if err != nil {
 		mostrarErro(log, "Não foi possível iniciar o Pilot", err)
@@ -69,10 +76,10 @@ func rodarPilot(log io.Writer, modo, audio, texto string, espera time.Duration) 
 			return s, nil
 		},
 	})
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
 	if espera > 0 {
-		go func() { time.Sleep(espera); cancel() }()
+		var c context.CancelFunc
+		ctx, c = context.WithTimeout(ctx, espera)
+		defer c()
 	}
 	fmt.Fprintf(log, "%s pilot: sessão aberta (modo %s)\n", time.Now().Format("15:04:05.000"), modo)
 	if err := ag.Run(ctx); err != nil {
