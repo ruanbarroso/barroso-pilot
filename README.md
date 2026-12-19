@@ -19,7 +19,8 @@ Esc duas vezes para tudo. Mexer no mouse ou digitar durante uma ação pausa o P
 ## O que funciona hoje
 
 - Linux em sessão X11: ouvir, ver a tela, apontar, clicar, digitar, rolar, overlay e barra de estado. Provado em Xvfb com um app de teste (pedido falado, clique real, confirmação falada, modo guia, digitação).
-- Windows e macOS: o binário compila, instala e atualiza, mas ainda não captura a tela nem age. O Pilot avisa e não abre a sessão.
+- Windows: o host (captura, mouse, teclado, overlay, observação do usuário) existe e passou em teste automático no Windows 11, só contra uma janela de teste. A sessão completa com o gateway ainda não foi provada.
+- macOS: o host está escrito e compila, mas ainda não rodou num Mac (tela bloqueada na hora do teste; exige permissões de Gravação de Tela, Acessibilidade e Monitoramento de Entrada). Não provado.
 - Wayland: não suportado.
 - Esc 2x e pausa por mouse estão cobertos por testes automáticos com um host simulado. Não foram provados com mouse e teclado físicos.
 
