@@ -26,7 +26,8 @@ import (
 func rodarPilot(log io.Writer, modo, audio, texto string, espera time.Duration) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	return rodarPilotCtx(ctx, log, modo, audio, texto, espera)
+	// No macOS o overlay (AppKit) precisa que a thread principal rode o loop.
+	return plataforma.RodarPrincipal(func() int { return rodarPilotCtx(ctx, log, modo, audio, texto, espera) })
 }
 
 // rodarPilotCtx roda uma sessão até ctx terminar.
