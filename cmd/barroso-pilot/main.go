@@ -45,7 +45,22 @@ func run() int {
 	arquivo := flag.String("arquivo", "", "dita um PCM s16le 16 kHz mono deste arquivo e imprime o texto (diagnóstico, sem microfone nem teclado)")
 	testarColar := flag.String("testar-colar", "", "diagnóstico: espera 2 s e cola este texto no app em foco")
 	simular := flag.String("simular-atalho", "", "diagnóstico: segura Ctrl+Option e fala este texto (say)")
+	pilot := flag.Bool("pilot", false, "abre uma sessão do copiloto (voz + tela) agora, sem esperar o atalho")
+	modo := flag.String("modo", "dirige", "modo do Pilot: guia, simulacao ou dirige")
+	pilotAudio := flag.String("pilot-audio", "", "diagnóstico: usa este PCM s16le 16 kHz como microfone")
+	pilotTexto := flag.String("pilot-texto", "", "diagnóstico: manda este pedido digitado ao abrir a sessão")
+	pilotTempo := flag.Duration("pilot-tempo", 0, "diagnóstico: encerra a sessão depois deste tempo")
 	flag.Parse()
+	if *pilot {
+		_ = os.MkdirAll(config.Home(), 0o700)
+		lf, _ := os.OpenFile(filepath.Join(config.Home(), "pilot.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		var lw io.Writer = io.Discard
+		if lf != nil {
+			defer lf.Close()
+			lw = lf
+		}
+		return rodarPilot(lw, *modo, *pilotAudio, *pilotTexto, *pilotTempo)
+	}
 	if *simular != "" {
 		if err := simularAtalho(*simular); err != nil {
 			fmt.Fprintln(os.Stderr, "simular:", err)

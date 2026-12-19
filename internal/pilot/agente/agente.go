@@ -1,0 +1,936 @@
+// Package agente é o laço do Barroso Pilot: ouve o microfone, olha a tela,
+// conversa com o modelo ao vivo e executa as ferramentas que ele chama,
+// sempre passando pela política (modos, risco, Esc 2x, pausa ao mexer no
+// mouse). Não conhece nenhum SO: tudo vem de host.Host.
+package agente
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"math"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/captura"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ferramentas"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/sessao"
+)
+
+// Mic entrega PCM s16le 16 kHz mono em blocos.
+type Mic interface {
+	Iniciar(bloco func([]byte)) error
+	Parar()
+}
+
+// Conn é a sessão ao vivo (sessao.Sessao).
+type Conn interface {
+	Audio(ctx context.Context, pcm []byte) error
+	Quadro(ctx context.Context, jpeg []byte) error
+	Texto(ctx context.Context, t string) error
+	Resposta(ctx context.Context, c sessao.Chamada, r map[string]any) error
+	Fechar()
+	Fim() <-chan struct{}
+}
+
+// Config monta o agente.
+type Config struct {
+	Host  host.Host
+	Mic   Mic // nil = sem microfone (só texto)
+	Abrir func(ctx context.Context, ev sessao.Eventos, handle string) (Conn, error)
+	Modo  politica.Modo
+	Log   io.Writer
+	// MaxLado é o maior lado, em px, do frame enviado (padrão 1280).
+	MaxLado int
+	// EsperaConfirmacao é o tempo para o usuário responder (padrão 20 s).
+	EsperaConfirmacao time.Duration
+}
+
+// Agente é uma sessão de copiloto.
+type Agente struct {
+	c  Config
+	w  int // tela em px
+	h  int
+	sw int // largura do frame enviado, para medir o raio dos círculos
+
+	connMu sync.RWMutex
+	conn   Conn
+	handle string
+
+	porta Porta
+	esc   politica.Esc
+
+	mu         sync.Mutex
+	pausado    bool
+	agindoAte  time.Time // atividade recente: vigia o mouse até aqui
+	falouEm    time.Time
+	fala       strings.Builder
+	legenda    strings.Builder
+	cancelAcao context.CancelFunc
+	cancelIDs  map[string]context.CancelFunc
+	conf       chan int // resposta de confirmação em curso
+	confDesde  time.Time
+	ultimoEnv  captura.Miniatura
+	antesAcao  captura.Miniatura
+	envEm      time.Time
+	acaoEm     time.Time
+	forcar     chan struct{}
+	arb        politica.Arbitro
+
+	inj   sync.Mutex // segura enquanto o agente injeta entrada
+	fila  chan sessao.Chamada
+	ocupa atomic.Bool
+	wg    sync.WaitGroup
+
+	// semSucesso é verdadeiro quando a última ação mutante foi negada, bloqueada
+	// ou falhou e nenhuma ação deu certo depois.
+	semSucesso string
+}
+
+// Novo prepara o agente.
+func Novo(c Config) *Agente {
+	if c.MaxLado == 0 {
+		c.MaxLado = 1280
+	}
+	if c.EsperaConfirmacao == 0 {
+		c.EsperaConfirmacao = 20 * time.Second
+	}
+	if c.Modo == "" {
+		c.Modo = politica.Dirige
+	}
+	if c.Log == nil {
+		c.Log = io.Discard
+	}
+	a := &Agente{c: c, forcar: make(chan struct{}, 1), fila: make(chan sessao.Chamada, 32), cancelIDs: map[string]context.CancelFunc{}}
+	a.w, a.h = c.Host.Tamanho()
+	return a
+}
+
+func (a *Agente) logf(f string, args ...any) {
+	fmt.Fprintf(a.c.Log, "%s pilot: %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(f, args...))
+}
+
+// Run roda a sessão até o contexto acabar.
+func (a *Agente) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := a.abrir(ctx); err != nil {
+		return err
+	}
+	defer func() {
+		a.connMu.RLock()
+		if a.conn != nil {
+			a.conn.Fechar()
+		}
+		a.connMu.RUnlock()
+	}()
+	a.c.Host.Barra(host.Ouvindo, a.textoModo())
+	if a.c.Mic != nil {
+		if err := a.c.Mic.Iniciar(a.blocoAudio); err != nil {
+			return fmt.Errorf("microfone: %w", err)
+		}
+		defer a.c.Mic.Parar()
+	}
+	for _, f := range []func(context.Context){a.laçoFrames, a.laçoEntrada, a.laçoMouse, a.laçoFerramentas} {
+		a.wg.Add(1)
+		go func(f func(context.Context)) { defer a.wg.Done(); f(ctx) }(f)
+	}
+	go a.vigiar(ctx, cancel)
+	<-ctx.Done()
+	a.wg.Wait()
+	a.c.Host.Limpar()
+	a.c.Host.Cursor(0, 0, false)
+	a.c.Host.Barra(host.Ocioso, "")
+	return nil
+}
+
+func (a *Agente) textoModo() string {
+	switch a.c.Modo {
+	case politica.Guia:
+		return "Barroso Pilot · modo guia: eu mostro, você clica"
+	case politica.Simulacao:
+		return "Barroso Pilot · modo simulação: eu digo o que faria"
+	}
+	return "Barroso Pilot · ouvindo"
+}
+
+func (a *Agente) conn_() Conn {
+	a.connMu.RLock()
+	defer a.connMu.RUnlock()
+	return a.conn
+}
+
+func (a *Agente) abrir(ctx context.Context) error {
+	ev := sessao.Eventos{
+		OnChamada:      a.aoChamar,
+		OnCancelar:     a.aoCancelar,
+		OnInterrompido: func() { a.mu.Lock(); a.legenda.Reset(); a.mu.Unlock() },
+		OnFala:         a.aoOuvir,
+		OnLegenda:      a.aoLegenda,
+		OnFimTurno: func() {
+			a.mu.Lock()
+			a.legenda.Reset()
+			a.mu.Unlock()
+		},
+		OnHandle: func(h string) { a.mu.Lock(); a.handle = h; a.mu.Unlock() },
+	}
+	a.mu.Lock()
+	h := a.handle
+	a.mu.Unlock()
+	var fim func(error)
+	ev.OnFim = func(err error) { fim(err) }
+	cn, err := a.c.Abrir(ctx, ev, h)
+	if err != nil {
+		return err
+	}
+	fim = func(err error) {
+		if ctx.Err() != nil {
+			return
+		}
+		a.logf("sessão caiu: %v; reconectando", err)
+		a.c.Host.Barra(host.Erro, "Conexão caiu, reconectando…")
+		go a.reconectar(ctx)
+	}
+	a.connMu.Lock()
+	a.conn = cn
+	a.connMu.Unlock()
+	return nil
+}
+
+func (a *Agente) reconectar(ctx context.Context) {
+	for i := 0; ctx.Err() == nil; i++ {
+		espera := time.Duration(math.Min(8000, 350*math.Pow(2, math.Min(float64(i), 5)))) * time.Millisecond
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(espera):
+		}
+		if err := a.abrir(ctx); err != nil {
+			a.logf("reconexão %d falhou: %v", i+1, err)
+			continue
+		}
+		a.c.Host.Barra(host.Ouvindo, a.textoModo())
+		select {
+		case a.forcar <- struct{}{}:
+		default:
+		}
+		return
+	}
+}
+
+// vigiar encerra a Run se a conexão não voltar em 2 min.
+func (a *Agente) vigiar(ctx context.Context, cancel context.CancelFunc) {
+	var semConn time.Time
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cn := a.conn_()
+		caiu := false
+		if cn != nil {
+			select {
+			case <-cn.Fim():
+				caiu = true
+			default:
+			}
+		}
+		if !caiu {
+			semConn = time.Time{}
+			continue
+		}
+		if semConn.IsZero() {
+			semConn = time.Now()
+		} else if time.Since(semConn) > 2*time.Minute {
+			a.logf("sem conexão há 2 min; encerrando")
+			cancel()
+			return
+		}
+	}
+}
+
+// ------------------------------------------------------------------ áudio
+
+func (a *Agente) blocoAudio(pcm []byte) {
+	r := a.porta.Bloco(time.Now(), pcm)
+	if r.Abriu {
+		a.logf("porta de áudio abriu (rms %.0f)", RMS(pcm))
+	}
+	if r.Fechou {
+		a.logf("porta de áudio fechou")
+	}
+	if r.Abriu {
+		select {
+		case a.forcar <- struct{}{}:
+		default:
+		}
+		a.mu.Lock()
+		a.falouEm = time.Now()
+		a.mu.Unlock()
+	}
+	cn := a.conn_()
+	if cn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if len(r.Enviar) == 0 {
+		// Porta fechada: manda zeros no lugar do ruído. O VAD do servidor
+		// precisa ver o tempo passar para fechar o turno; nenhum som real
+		// sai da máquina.
+		_ = cn.Audio(ctx, make([]byte, len(pcm)))
+		return
+	}
+	for _, b := range r.Enviar {
+		if err := cn.Audio(ctx, b); err != nil {
+			return
+		}
+	}
+}
+
+func (a *Agente) aoOuvir(t string) {
+	a.logf("ouvi: %q", t)
+	a.mu.Lock()
+	a.falouEm = time.Now()
+	a.fala.WriteString(t)
+	txt := a.fala.String()
+	if len(txt) > 400 {
+		a.fala.Reset()
+	}
+	conf, desde := a.conf, a.confDesde
+	retomou := a.pausado
+	a.pausado = false
+	a.mu.Unlock()
+	if retomou {
+		a.c.Host.Barra(host.Ouvindo, a.textoModo())
+	}
+	if conf != nil && time.Since(desde) > time.Second {
+		if r := politica.RespostaFalada(t); r != 0 {
+			select {
+			case conf <- r:
+			default:
+			}
+		}
+	}
+}
+
+func (a *Agente) aoLegenda(t string) {
+	a.logf("modelo: %q", t)
+	a.mu.Lock()
+	a.legenda.WriteString(t)
+	l := strings.TrimSpace(a.legenda.String())
+	a.mu.Unlock()
+	r := []rune(l)
+	if len(r) > 90 {
+		l = "…" + string(r[len(r)-90:])
+	}
+	if !a.pausadoOuConfirmando() {
+		a.c.Host.Barra(host.Pensando, l)
+	}
+}
+
+func (a *Agente) pausadoOuConfirmando() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pausado || a.conf != nil
+}
+
+// ------------------------------------------------------------------ frames
+
+func (a *Agente) enviarQuadro(img captura.Miniatura, jpg []byte) {
+	cn := a.conn_()
+	if cn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cn.Quadro(ctx, jpg); err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.ultimoEnv, a.envEm = img, time.Now()
+	a.mu.Unlock()
+}
+
+func (a *Agente) capturar() (captura.Miniatura, []byte, error) {
+	img, err := a.c.Host.Capturar()
+	if err != nil {
+		return captura.Miniatura{}, nil, err
+	}
+	mini := captura.NovaMiniatura(img)
+	red := captura.Reduzir(img, a.c.MaxLado)
+	a.sw = red.Bounds().Dx()
+	jpg, err := captura.JPEG(red, 70)
+	return mini, jpg, err
+}
+
+func (a *Agente) laçoFrames(ctx context.Context) {
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	for {
+		forcado := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.forcar:
+			forcado = true
+		case <-t.C:
+		}
+		a.mu.Lock()
+		ativo := time.Since(a.falouEm) < 8*time.Second || time.Since(a.acaoEm) < 8*time.Second
+		envEm, ultimo := a.envEm, a.ultimoEnv
+		a.mu.Unlock()
+		gap := 2 * time.Second
+		if ativo {
+			gap = time.Second
+		}
+		if !forcado && time.Since(envEm) < gap {
+			continue
+		}
+		mini, jpg, err := a.capturar()
+		if err != nil {
+			a.logf("captura: %v", err)
+			continue
+		}
+		if forcado || captura.Mudou(ultimo, mini) || time.Since(envEm) > 60*time.Second {
+			a.enviarQuadro(mini, jpg)
+		}
+	}
+}
+
+// ------------------------------------------------------------------ usuário
+
+func (a *Agente) laçoEntrada(ctx context.Context) {
+	ev := a.c.Host.Eventos()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case e, ok := <-ev:
+			if !ok {
+				return
+			}
+			a.tratarEvento(e)
+		}
+	}
+}
+
+func (a *Agente) tratarEvento(e host.Evento) {
+	if e.Tipo == host.TeclaDesceu {
+		a.mu.Lock()
+		conf := a.conf
+		a.mu.Unlock()
+		if conf != nil {
+			switch e.Tecla {
+			case "enter":
+				select {
+				case conf <- 1:
+				default:
+				}
+				return
+			case "escape":
+				select {
+				case conf <- -1:
+				default:
+				}
+			}
+		}
+		if _, parar := a.esc.Tecla(time.Now(), e.Tecla); parar {
+			a.pausar("Esc duas vezes: parei tudo", true)
+			return
+		}
+	}
+	// Teclado, clique ou roda do usuário no meio de uma ação.
+	if e.Tipo != host.Moveu && a.agindo() && !(e.Tipo == host.TeclaDesceu && e.Tecla == "escape") {
+		a.mu.Lock()
+		conf := a.conf != nil
+		a.mu.Unlock()
+		if !conf {
+			a.pausar("você assumiu o controle", false)
+		}
+	}
+}
+
+func (a *Agente) agindo() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return time.Now().Before(a.agindoAte)
+}
+
+// laçoMouse vigia o ponteiro: se ele sai de onde o agente o deixou, o
+// usuário pegou o mouse.
+func (a *Agente) laçoMouse(ctx context.Context) {
+	t := time.NewTicker(50 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if !a.agindo() || a.pausadoOuConfirmando() {
+			continue
+		}
+		a.inj.Lock()
+		x, y, err := a.c.Host.Ponteiro()
+		mexeu := err == nil && a.arb.Mexeu(x, y)
+		a.inj.Unlock()
+		if mexeu {
+			a.pausar("você mexeu no mouse", false)
+		}
+	}
+}
+
+// pausar interrompe a ação em curso e rejeita novas até o usuário falar.
+func (a *Agente) pausar(motivo string, limpar bool) {
+	a.mu.Lock()
+	ja := a.pausado
+	a.pausado = true
+	a.agindoAte = time.Time{}
+	cancel := a.cancelAcao
+	conf := a.conf
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if conf != nil {
+		select {
+		case conf <- -1:
+		default:
+		}
+	}
+	if limpar {
+		a.c.Host.Limpar()
+	}
+	a.c.Host.Cursor(0, 0, false)
+	a.c.Host.Barra(host.Pausado, "Pausado: "+motivo+". Fale para continuar.")
+	if !ja {
+		a.logf("pausado: %s", motivo)
+	}
+}
+
+// ------------------------------------------------------------------ ferramentas
+
+func (a *Agente) aoChamar(c sessao.Chamada) {
+	select {
+	case a.fila <- c:
+	default:
+		go a.responder(c, map[string]any{"ok": false, "erro": "fila cheia"})
+	}
+}
+
+func (a *Agente) aoCancelar(ids []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, id := range ids {
+		if c := a.cancelIDs[id]; c != nil {
+			c()
+		}
+	}
+}
+
+func (a *Agente) responder(c sessao.Chamada, r map[string]any) {
+	cn := a.conn_()
+	if cn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := cn.Resposta(ctx, c, r); err != nil {
+		a.logf("resposta %s: %v", c.Nome, err)
+	}
+}
+
+func (a *Agente) laçoFerramentas(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c := <-a.fila:
+			actx, cancel := context.WithCancel(ctx)
+			a.mu.Lock()
+			a.cancelAcao = cancel
+			if c.ID != "" {
+				a.cancelIDs[c.ID] = cancel
+			}
+			a.mu.Unlock()
+			a.ocupa.Store(true)
+			res := a.executar(actx, c)
+			a.ocupa.Store(false)
+			a.mu.Lock()
+			a.cancelAcao = nil
+			delete(a.cancelIDs, c.ID)
+			a.mu.Unlock()
+			cancel()
+			a.logf("%s %v -> %v", c.Nome, c.Args, res)
+			a.responder(c, res)
+		}
+	}
+}
+
+func (a *Agente) executar(ctx context.Context, c sessao.Chamada) map[string]any {
+	switch c.Nome {
+	case "act":
+		return a.agir(ctx, c)
+	case "point":
+		x, y := a.px(c.Args, "x", "y")
+		a.c.Host.Limpar()
+		a.c.Host.Cursor(x, y, true)
+		a.c.Host.Marcar(host.Marca{Tipo: host.Circulo, X1: x, Y1: y, X2: a.raio(40)})
+		if l := str(c.Args, "label"); l != "" {
+			a.c.Host.Marcar(host.Marca{Tipo: host.Texto, X1: x + a.raio(50), Y1: y - a.raio(50), Texto: l})
+		}
+		return map[string]any{"ok": true}
+	case "draw":
+		return a.desenhar(c)
+	case "clear":
+		a.c.Host.Limpar()
+		a.c.Host.Cursor(0, 0, false)
+		return map[string]any{"ok": true}
+	case "say":
+		t := str(c.Args, "text")
+		a.c.Host.Barra(host.Pensando, t)
+		return map[string]any{"ok": true}
+	case "check":
+		return a.conferir(ctx)
+	case "done":
+		t := str(c.Args, "summary")
+		est := host.Ouvindo
+		falhou := false
+		if ok, _ := c.Args["ok"].(bool); !ok && c.Args["ok"] != nil {
+			est, falhou = host.Erro, true
+		}
+		a.mu.Lock()
+		motivo := a.semSucesso
+		a.mu.Unlock()
+		if motivo != "" && !falhou {
+			return map[string]any{"ok": false, "erro": "A última ação NÃO foi executada (" + motivo + "). Não diga que concluiu: chame done com ok=false e explique ao usuário o que aconteceu."}
+		}
+		a.mu.Lock()
+		a.agindoAte = time.Time{}
+		a.mu.Unlock()
+		a.c.Host.Cursor(0, 0, false)
+		a.c.Host.Barra(est, t)
+		return map[string]any{"ok": true}
+	}
+	return map[string]any{"ok": false, "erro": "ferramenta desconhecida: " + c.Nome}
+}
+
+func str(m map[string]any, k string) string {
+	s, _ := m[k].(string)
+	return s
+}
+
+func numero(m map[string]any, k string, padrao float64) float64 {
+	switch v := m[k].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	}
+	return padrao
+}
+
+func (a *Agente) px(m map[string]any, kx, ky string) (int, int) {
+	return ferramentas.Pixel(numero(m, kx, 500), a.w), ferramentas.Pixel(numero(m, ky, 500), a.h)
+}
+
+// raio converte um raio da grade (0-1000 da largura) em pixels.
+func (a *Agente) raio(g float64) int {
+	r := int(g/ferramentas.Grade*float64(a.w) + 0.5)
+	if r < 12 {
+		r = 12
+	}
+	return r
+}
+
+func (a *Agente) desenhar(c sessao.Chamada) map[string]any {
+	x, y := a.px(c.Args, "x", "y")
+	x2, y2 := a.px(c.Args, "x2", "y2")
+	switch str(c.Args, "shape") {
+	case "circle":
+		a.c.Host.Marcar(host.Marca{Tipo: host.Circulo, X1: x, Y1: y, X2: a.raio(numero(c.Args, "r", 40))})
+	case "box":
+		a.c.Host.Marcar(host.Marca{Tipo: host.Caixa, X1: x, Y1: y, X2: x2, Y2: y2})
+	case "arrow":
+		a.c.Host.Marcar(host.Marca{Tipo: host.Seta, X1: x, Y1: y, X2: x2, Y2: y2})
+	case "text":
+		a.c.Host.Marcar(host.Marca{Tipo: host.Texto, X1: x, Y1: y, Texto: str(c.Args, "text")})
+	default:
+		return map[string]any{"ok": false, "erro": "shape deve ser circle, box, arrow ou text"}
+	}
+	return map[string]any{"ok": true}
+}
+
+func (a *Agente) conferir(ctx context.Context) map[string]any {
+	mini, jpg, err := a.capturar()
+	if err != nil {
+		return map[string]any{"ok": false, "erro": err.Error()}
+	}
+	a.mu.Lock()
+	antes, acaoEm := a.antesAcao, a.acaoEm
+	a.mu.Unlock()
+	a.enviarQuadro(mini, jpg)
+	r := map[string]any{"ok": true, "tela_mudou_desde_a_ultima_acao": captura.Mudou(antes, mini)}
+	if !acaoEm.IsZero() {
+		r["ms_desde_a_ultima_acao"] = time.Since(acaoEm).Milliseconds()
+	} else {
+		r["nota"] = "nenhuma ação executada ainda"
+	}
+	return r
+}
+
+var verbos = map[string]string{
+	"click": "click", "double_click": "double", "right_click": "rightclick", "move": "move",
+	"drag": "drag", "scroll": "scroll", "type": "type", "press": "press", "open": "open", "wait": "wait",
+}
+
+func (a *Agente) agir(ctx context.Context, c sessao.Chamada) map[string]any {
+	r := a.agirSemMarca(ctx, c)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ok, _ := r["ok"].(bool); ok {
+		a.semSucesso = ""
+	} else if e, _ := r["erro"].(string); e != "" {
+		if len(e) > 90 {
+			e = e[:90]
+		}
+		a.semSucesso = e
+	}
+	return r
+}
+
+func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]any {
+	acao := str(c.Args, "action")
+	verbo, ok := verbos[acao]
+	if !ok {
+		return map[string]any{"ok": false, "erro": "action inválida: " + acao}
+	}
+	a.mu.Lock()
+	pausado := a.pausado
+	a.mu.Unlock()
+	if pausado {
+		return map[string]any{"ok": false, "erro": "o usuário assumiu o controle (mouse, teclado ou Esc 2x). Pare e espere ele falar."}
+	}
+	texto := str(c.Args, "text")
+	risco := str(c.Args, "risk")
+	if risco == "none" {
+		risco = ""
+	}
+	x, y := a.px(c.Args, "x", "y")
+	x2, y2 := a.px(c.Args, "x2", "y2")
+	v := politica.Avaliar(a.c.Modo, politica.Acao{Verbo: verbo, Texto: texto, Risco: risco})
+	desc := descrever(acao, str(c.Args, "what"), texto)
+	switch v.Nivel {
+	case politica.Negar:
+		a.c.Host.Barra(host.Verificando, "Bloqueado: "+v.Motivo)
+		return map[string]any{"ok": false, "bloqueado": true, "erro": v.Motivo + ". Use point/draw para mostrar ao usuário, ou diga o que ele deve fazer."}
+	case politica.Confirmar:
+		if a.c.Modo == politica.Dirige {
+			if !a.confirmar(ctx, desc, v.Motivo) {
+				return map[string]any{"ok": false, "negado": true, "erro": "o usuário não confirmou (ou não respondeu). Não insista; pergunte o que fazer."}
+			}
+		}
+	}
+	if a.c.Modo == politica.Simulacao {
+		if verbo != "wait" && verbo != "type" && verbo != "press" && verbo != "open" {
+			a.c.Host.Cursor(x, y, true)
+			a.c.Host.Marcar(host.Marca{Tipo: host.Circulo, X1: x, Y1: y, X2: a.raio(30)})
+		}
+		a.c.Host.Barra(host.Agindo, "Simulação: faria "+desc)
+		return map[string]any{"ok": true, "simulado": true, "nota": "modo simulação: nada foi executado; a tela não mudou"}
+	}
+	if ctx.Err() != nil {
+		return map[string]any{"ok": false, "erro": "cancelado"}
+	}
+
+	// Executa.
+	antes, _, _ := a.capturar()
+	a.mu.Lock()
+	a.antesAcao = antes
+	a.acaoEm = time.Now()
+	a.agindoAte = time.Now().Add(30 * time.Second)
+	a.mu.Unlock()
+	a.c.Host.Barra(host.Agindo, desc)
+	if err := a.injetar(ctx, verbo, acao, x, y, x2, y2, c.Args, texto); err != nil {
+		if ctx.Err() != nil {
+			return map[string]any{"ok": false, "erro": "interrompido: o usuário assumiu o controle"}
+		}
+		return map[string]any{"ok": false, "erro": err.Error()}
+	}
+	a.mu.Lock()
+	a.agindoAte = time.Now().Add(3 * time.Second)
+	a.mu.Unlock()
+	// Espera a tela assentar e manda o quadro novo antes da resposta.
+	mudou := a.esperarTela(ctx, antes)
+	a.mu.Lock()
+	pausado = a.pausado
+	a.mu.Unlock()
+	if pausado {
+		return map[string]any{"ok": false, "erro": "o usuário assumiu o controle logo depois da ação"}
+	}
+	return map[string]any{"ok": true, "tela_mudou": mudou}
+}
+
+func descrever(acao, oque, texto string) string {
+	alvo := strings.TrimSpace(oque)
+	switch acao {
+	case "type":
+		t := []rune(texto)
+		if len(t) > 40 {
+			texto = string(t[:40]) + "…"
+		}
+		return "digitar “" + texto + "”"
+	case "press":
+		return "teclas " + texto
+	case "open":
+		return "abrir " + texto
+	case "scroll":
+		return "rolar a tela"
+	case "wait":
+		return "esperar"
+	}
+	verbo := map[string]string{"click": "clicar", "double_click": "dar duplo clique", "right_click": "clicar com o botão direito", "move": "mover o mouse", "drag": "arrastar"}[acao]
+	if alvo != "" {
+		return verbo + " em " + alvo
+	}
+	return verbo
+}
+
+func (a *Agente) injetar(ctx context.Context, verbo, acao string, x, y, x2, y2 int, args map[string]any, texto string) error {
+	h := a.c.Host
+	a.inj.Lock()
+	defer a.inj.Unlock()
+	if verbo == "click" || verbo == "double" || verbo == "rightclick" || verbo == "move" || verbo == "drag" || verbo == "scroll" {
+		h.Cursor(x, y, true)
+		a.arb.Esperar(x, y)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	switch verbo {
+	case "click":
+		return h.Clicar(x, y, host.Esquerdo, 1)
+	case "double":
+		return h.Clicar(x, y, host.Esquerdo, 2)
+	case "rightclick":
+		return h.Clicar(x, y, host.Direito, 1)
+	case "move":
+		return h.Mover(x, y)
+	case "drag":
+		a.arb.Esperar(x2, y2)
+		h.Cursor(x2, y2, true)
+		return h.Arrastar(x, y, x2, y2)
+	case "scroll":
+		dx, dy := int(numero(args, "dx", 0)), int(numero(args, "dy", 0))
+		if dx == 0 && dy == 0 {
+			dy = 5
+		}
+		return h.Rolar(x, y, clamp(dx, 25), clamp(dy, 25))
+	case "type":
+		return h.Digitar(texto)
+	case "press":
+		return h.Teclas(texto)
+	case "open":
+		return h.Abrir(texto)
+	case "wait":
+		ms := int(numero(args, "text", 0))
+		if f, err := fmt.Sscanf(texto, "%d", &ms); f == 0 || err != nil {
+			ms = 500
+		}
+		if ms > 5000 {
+			ms = 5000
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(ms) * time.Millisecond):
+		}
+		return nil
+	}
+	return fmt.Errorf("ação não suportada: %s", acao)
+}
+
+func clamp(v, m int) int {
+	if v > m {
+		return m
+	}
+	if v < -m {
+		return -m
+	}
+	return v
+}
+
+// esperarTela espera a tela mudar depois da ação (até 1,5 s), deixa assentar
+// e manda o quadro novo ao modelo.
+func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura) bool {
+	inicio := time.Now()
+	mudou := false
+	var mini captura.Miniatura
+	var jpg []byte
+	for time.Since(inicio) < 1500*time.Millisecond && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(150 * time.Millisecond):
+		}
+		m, j, err := a.capturar()
+		if err != nil {
+			continue
+		}
+		mini, jpg = m, j
+		if captura.Mudou(antes, m) {
+			mudou = true
+			select {
+			case <-time.After(250 * time.Millisecond): // deixa a animação assentar
+			case <-ctx.Done():
+			}
+			if m2, j2, err := a.capturar(); err == nil {
+				mini, jpg = m2, j2
+			}
+			break
+		}
+		if time.Since(inicio) >= 450*time.Millisecond && !mudou {
+			// nada mudou em 450 ms: devolve já, o modelo decide
+			if time.Since(inicio) >= 900*time.Millisecond {
+				break
+			}
+		}
+	}
+	if jpg != nil {
+		a.enviarQuadro(mini, jpg)
+	}
+	return mudou
+}
+
+// confirmar mostra o pedido na barra e espera sim (fala ou Enter) ou não
+// (fala ou Esc). Sem resposta em EsperaConfirmacao, vale não.
+func (a *Agente) confirmar(ctx context.Context, desc, motivo string) bool {
+	ch := make(chan int, 1)
+	a.mu.Lock()
+	a.conf, a.confDesde = ch, time.Now()
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.conf = nil
+		a.mu.Unlock()
+	}()
+	a.c.Host.Barra(host.Confirmar, "Confirma? "+desc+" — diga “sim” ou aperte Enter · Esc nega")
+	a.logf("confirmação pedida: %s (%s)", desc, motivo)
+	select {
+	case r := <-ch:
+		if r > 0 {
+			a.c.Host.Barra(host.Agindo, desc)
+			return true
+		}
+	case <-ctx.Done():
+	case <-time.After(a.c.EsperaConfirmacao):
+	}
+	a.c.Host.Barra(host.Ouvindo, "Cancelado: "+desc)
+	return false
+}
