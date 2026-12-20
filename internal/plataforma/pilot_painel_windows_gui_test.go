@@ -3,9 +3,13 @@
 package plataforma
 
 import (
+	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -24,6 +28,9 @@ func TestPainelWindowsGUI(t *testing.T) {
 		t.Skip("sessão 0")
 	}
 	min := uint64(30)
+	if v := os.Getenv("BP_WIN_IDLE_S"); v != "" {
+		fmt.Sscanf(v, "%d", &min)
+	}
 	ult, err := phUltimaEntrada()
 	if err != nil {
 		t.Fatal(err)
@@ -219,4 +226,74 @@ func TestPainelWindowsGUI(t *testing.T) {
 		}
 		break
 	}
+}
+
+var procGetDIBitsT = gdi32.NewProc("GetDIBits")
+
+// TestPainelVisual grava em BP_PAINEL_PNG o bitmap do próprio painel (conteúdo
+// sintético, nunca a tela do usuário) em alguns estados, para inspeção visual.
+func TestPainelVisual(t *testing.T) {
+	dir := os.Getenv("BP_PAINEL_PNG")
+	if os.Getenv("BP_WIN_GUI") != "1" || dir == "" {
+		t.Skip("defina BP_WIN_GUI=1 e BP_PAINEL_PNG=<pasta>")
+	}
+	h, err := NovoHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Fechar()
+	hw := h.(*HostWindows)
+	p := hw.ov.painel.Load()
+	if p == nil {
+		t.Fatal("sem painel")
+	}
+	salvar := func(nome string) {
+		time.Sleep(500 * time.Millisecond)
+		l := p.lay
+		type bih struct {
+			Size            uint32
+			W, H            int32
+			Planes, Bits    uint16
+			Comp, SizeImg   uint32
+			XPels, YPels    int32
+			ClrUsed, ClrImp uint32
+		}
+		hd := bih{Size: 40, W: int32(l.w), H: -int32(l.h), Planes: 1, Bits: 32}
+		pix := make([]byte, l.w*l.h*4)
+		procGetDIBitsT.Call(p.dc, p.bmp, 0, uintptr(l.h), uintptr(unsafe.Pointer(&pix[0])), uintptr(unsafe.Pointer(&hd)), 0)
+		img := image.NewRGBA(image.Rect(0, 0, l.w, l.h))
+		for i := 0; i+3 < len(pix); i += 4 {
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = pix[i+2], pix[i+1], pix[i], 255
+		}
+		f, _ := os.Create(dir + `\` + nome + ".png")
+		png.Encode(f, img)
+		f.Close()
+	}
+	h.Barra(host.Ouvindo, "")
+	salvar("ouvindo")
+	h.Barra(host.Agindo, "Abrindo calculadora")
+	salvar("trabalhando")
+	p.mu.Lock()
+	p.entrada = true
+	p.buf = []rune("abra a calculadora")
+	p.mu.Unlock()
+	p.acordar()
+	salvar("digitando")
+	p.mu.Lock()
+	p.entrada, p.mudo, p.mini = false, true, false
+	p.mu.Unlock()
+	h.Barra(host.Pausado, "")
+	salvar("pausado-mudo")
+	p.mu.Lock()
+	p.mini = true
+	p.mu.Unlock()
+	p.acordar()
+	salvar("minimizado")
+	p.mu.Lock()
+	p.mini = false
+	p.mu.Unlock()
+	h.(*HostWindows).Balao("a", "Achei o botão azul no canto direito da janela")
+	h.(*HostWindows).Balao("b", "Quer que eu clique nele?")
+	h.Barra(host.Ouvindo, "")
+	time.Sleep(700 * time.Millisecond)
 }
