@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -45,6 +47,7 @@ const (
 
 var (
 	procPostMessageW               = user32.NewProc("PostMessageW")
+	procSetWindowDisplayAffinity   = user32.NewProc("SetWindowDisplayAffinity")
 	procPostQuitMessage            = user32.NewProc("PostQuitMessage")
 	procSetLayeredWindowAttributes = user32.NewProc("SetLayeredWindowAttributes")
 	procFillRect                   = user32.NewProc("FillRect")
@@ -79,6 +82,9 @@ type phOverlay struct {
 	marcas []host.Marca
 	estado host.Estado
 	texto  string
+	baloes []phBalao
+
+	painel atomic.Pointer[phPainel] // criado na thread; nil se não deu
 
 	tid    atomic.Uint32
 	hwnd   atomic.Uintptr
@@ -113,6 +119,9 @@ func (o *phOverlay) acordar() {
 }
 
 func (o *phOverlay) Cursor(x, y int, vis bool) {
+	if p := o.painel.Load(); p != nil && vis {
+		p.desviar(x, y)
+	}
 	o.mu.Lock()
 	o.cursor.x, o.cursor.y, o.cursor.vis = x, y, vis
 	o.mu.Unlock()
@@ -137,6 +146,9 @@ func (o *phOverlay) Barra(e host.Estado, t string) {
 	o.mu.Lock()
 	o.estado, o.texto = e, t
 	o.mu.Unlock()
+	if p := o.painel.Load(); p != nil {
+		p.Definir(e, t)
+	}
 	o.acordar()
 }
 
@@ -168,6 +180,7 @@ var phWndProcOverlay = windows.NewCallback(func(hwnd, m, wp, lp uintptr) uintptr
 			if o.visivel {
 				procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoActivate|swpNoMove|swpNoSize)
 			}
+			o.desenhar(hwnd) // expira balões
 			return 0
 		case phWmFechar:
 			procDestroyWindow.Call(hwnd)
@@ -221,7 +234,11 @@ func (o *phOverlay) thread(pronto chan<- error) {
 		pronto <- err
 		return
 	}
+	phExcluirDaCaptura(hwnd)
 	procSetTimer.Call(hwnd, phTimerID, 1000, 0)
+	if p, err := phNovoPainel(o.w, o.h); err == nil {
+		o.painel.Store(p)
+	}
 	o.hwnd.Store(hwnd)
 	pronto <- nil
 	for {
@@ -233,6 +250,9 @@ func (o *phOverlay) thread(pronto chan<- error) {
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 	o.hwnd.Store(0)
+	if p := o.painel.Swap(nil); p != nil {
+		p.destruir()
+	}
 	o.liberar()
 }
 
@@ -306,8 +326,17 @@ func (o *phOverlay) desenhar(hwnd uintptr) {
 	cur := o.cursor
 	marcas := append([]host.Marca(nil), o.marcas...)
 	estado, texto := o.estado, o.texto
+	agora := time.Now()
+	vivos := o.baloes[:0]
+	for _, b := range o.baloes {
+		if agora.Before(b.ate) {
+			vivos = append(vivos, b)
+		}
+	}
+	o.baloes = vivos
+	baloes := append([]phBalao(nil), vivos...)
 	o.mu.Unlock()
-	if !cur.vis && len(marcas) == 0 && estado == host.Ocioso {
+	if !cur.vis && len(marcas) == 0 && estado == host.Ocioso && len(baloes) == 0 {
 		if o.visivel {
 			procShowWindow.Call(hwnd, swHide)
 			o.visivel = false
@@ -324,7 +353,14 @@ func (o *phOverlay) desenhar(hwnd uintptr) {
 	for _, m := range marcas {
 		d.marca(m)
 	}
-	if estado != host.Ocioso {
+	if p := o.painel.Load(); p != nil {
+		if len(baloes) > 0 {
+			rc, anc, vis := p.Posicao()
+			if vis {
+				d.baloes(baloes, rc, anc)
+			}
+		}
+	} else if estado != host.Ocioso {
 		d.barra(estado, texto)
 	}
 	if cur.vis {
@@ -461,12 +497,137 @@ func (d *phDesenho) barra(e host.Estado, texto string) {
 	d.texto(x+38, y+h/2-10, s, phCorBranco)
 }
 
+// cursor desenha a seta do Pilot: preta com contorno branco, maior que a do
+// sistema, com a ponta em (x,y).
 func (d *phDesenho) cursor(x, y int) {
-	pts := [][2]int32{{0, 0}, {0, 24}, {6, 19}, {11, 30}, {16, 28}, {11, 17}, {19, 17}}
+	pts := [][2]int32{{0, 0}, {0, 31}, {8, 24}, {14, 38}, {21, 35}, {15, 22}, {25, 22}}
 	var buf [7]point
 	for i, p := range pts {
 		buf[i] = point{int32(x) + p[0], int32(y) + p[1]}
 	}
-	d.com(phCorPreto, 3, int64(phCorCursor), func() { procPolygon.Call(d.dc, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))) })
-	d.com(phCorCursor, 3, -1, func() { procEllipse.Call(d.dc, uintptr(x-18), uintptr(y-18), uintptr(x+18), uintptr(y+18)) })
+	d.com(phCorBranco, 5, int64(phCorPreto), func() { procPolygon.Call(d.dc, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))) })
+	d.com(phCorPreto, 1, int64(phCorPreto), func() { procPolygon.Call(d.dc, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))) })
+}
+
+// ---------------------------------------------------------------- balões
+
+const (
+	phMaxBaloes = 3
+	phVidaBalao = 14 * time.Second
+)
+
+type phBalao struct {
+	chave, texto string
+	ate          time.Time
+}
+
+// Balao mostra uma cápsula escura com texto branco ao lado do painel. Com a
+// mesma chave, troca o texto (fala em andamento); no máximo 3 de cada vez.
+func (o *phOverlay) Balao(chave, texto string) {
+	texto = strings.TrimSpace(texto)
+	o.mu.Lock()
+	for i, b := range o.baloes {
+		if b.chave == chave {
+			if texto == "" {
+				o.baloes = append(o.baloes[:i], o.baloes[i+1:]...)
+			} else {
+				o.baloes[i].texto, o.baloes[i].ate = texto, time.Now().Add(phVidaBalao)
+			}
+			o.mu.Unlock()
+			o.acordar()
+			return
+		}
+	}
+	if texto != "" {
+		o.baloes = append(o.baloes, phBalao{chave, texto, time.Now().Add(phVidaBalao)})
+		if len(o.baloes) > phMaxBaloes {
+			o.baloes = o.baloes[len(o.baloes)-phMaxBaloes:]
+		}
+	}
+	o.mu.Unlock()
+	o.acordar()
+}
+
+// quebrar divide o texto em linhas de no máximo max px (no máximo n linhas).
+func (d *phDesenho) quebrar(texto string, max, n int) []string {
+	var linhas []string
+	atual := ""
+	for _, p := range strings.Fields(texto) {
+		t := p
+		if atual != "" {
+			t = atual + " " + p
+		}
+		if atual != "" && d.larguraTexto(utf16.Encode([]rune(t))) > max {
+			linhas = append(linhas, atual)
+			atual = p
+		} else {
+			atual = t
+		}
+	}
+	if atual != "" {
+		linhas = append(linhas, atual)
+	}
+	if len(linhas) > n {
+		linhas = linhas[len(linhas)-n:]
+		linhas[0] = "…" + linhas[0]
+	}
+	return linhas
+}
+
+// baloes empilha as cápsulas do lado do painel que tem espaço: abaixo dele
+// quando ele está no topo, acima quando está embaixo.
+func (d *phDesenho) baloes(bs []phBalao, rc phRect, anc int) {
+	const larg, pad, entre = 440, 14, 8
+	alt := 22
+	baixo := anc >= phAncoraBaixoEsq
+	y := int(rc.B) + entre
+	if baixo {
+		y = int(rc.T) - entre
+	}
+	for _, b := range bs {
+		ls := d.quebrar(b.texto, larg-2*pad, 4)
+		if len(ls) == 0 {
+			continue
+		}
+		w := 0
+		for _, l := range ls {
+			w = max(w, d.larguraTexto(utf16.Encode([]rune(l))))
+		}
+		w += 2 * pad
+		h := len(ls)*alt + 2*8
+		var x int
+		switch anc {
+		case phAncoraTopoEsq, phAncoraBaixoEsq:
+			x = int(rc.L)
+		case phAncoraTopoDir, phAncoraBaixoDir:
+			x = int(rc.R) - w
+		default:
+			x = (int(rc.L)+int(rc.R))/2 - w/2
+		}
+		x = min(max(x, 8), d.w-w-8)
+		yy := y
+		if baixo {
+			yy = y - h
+		}
+		d.com(0x3A3A3C, 1, 0x101012, func() {
+			procRoundRect.Call(d.dc, uintptr(x), uintptr(yy), uintptr(x+w), uintptr(yy+h), 28, 28)
+		})
+		for i, l := range ls {
+			d.texto(x+pad, yy+8+i*alt, utf16.Encode([]rune(l)), phCorBranco)
+		}
+		if baixo {
+			y = yy - entre
+		} else {
+			y = yy + h + entre
+		}
+	}
+}
+
+// phExcluirDaCaptura tira a janela de qualquer captura de tela (WDA_EXCLUDEFROMCAPTURE,
+// Windows 10 2004+): o modelo vê a tela do usuário sem o overlay e o painel do
+// Pilot, e o "tela_mudou" do agente não dispara por causa dos próprios desenhos.
+// Em Windows mais antigo a chamada falha e fica o comportamento anterior.
+func phExcluirDaCaptura(hwnd uintptr) bool {
+	r, _, _ := procSetWindowDisplayAffinity.Call(hwnd, 0x11)
+	return r != 0
 }

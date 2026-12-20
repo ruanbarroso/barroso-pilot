@@ -84,6 +84,39 @@ type Overlay interface {
 	Barra(e Estado, texto string)
 }
 
+// TipoControle é o que o usuário pediu pelo painel interativo do Pilot.
+type TipoControle int
+
+const (
+	// Parar cancela a tarefa em curso (não a sessão).
+	Parar TipoControle = iota
+	// Digitado é uma mensagem escrita no campo do painel (Controle.Texto).
+	Digitado
+	// Silenciar liga ou desliga o microfone (Controle.Ligado = silenciado).
+	Silenciar
+)
+
+// Controle é um pedido vindo do painel.
+type Controle struct {
+	Tipo   TipoControle
+	Texto  string
+	Ligado bool
+}
+
+// Painel é a extensão OPCIONAL do Host para quem tem uma janela de controle
+// própria e clicável (hoje só o Windows): Stop, mudo do microfone, campo de
+// texto e balões de resposta. O agente descobre por type assertion; sem ela
+// tudo continua na Barra.
+type Painel interface {
+	// Controles entrega os cliques do usuário no painel.
+	Controles() <-chan Controle
+	// Balao mostra (ou atualiza, se a chave já existe) uma cápsula de texto
+	// abaixo da barra. Fica no máximo 3 e some sozinha depois de um tempo.
+	Balao(chave, texto string)
+	// Silenciado reflete no painel se o microfone está mudo.
+	Silenciado(mudo bool)
+}
+
 // TipoEvento de entrada do usuário.
 type TipoEvento int
 

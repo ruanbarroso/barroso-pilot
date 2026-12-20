@@ -89,6 +89,26 @@ func (h *HostWindows) Limpar()                       { h.ov.Limpar() }
 func (h *HostWindows) Barra(e host.Estado, t string) { h.ov.Barra(e, t) }
 func (h *HostWindows) Eventos() <-chan host.Evento   { return h.ent.ch }
 
+var _ host.Painel = (*HostWindows)(nil)
+
+// semControles é o canal do host sem painel (nunca entrega nada).
+var semControles = make(chan host.Controle)
+
+func (h *HostWindows) Controles() <-chan host.Controle {
+	if p := h.ov.painel.Load(); p != nil {
+		return p.ctl
+	}
+	return semControles
+}
+
+func (h *HostWindows) Balao(chave, texto string) { h.ov.Balao(chave, texto) }
+
+func (h *HostWindows) Silenciado(mudo bool) {
+	if p := h.ov.painel.Load(); p != nil {
+		p.Silenciado(mudo)
+	}
+}
+
 // ---------------------------------------------------------------- contexto
 
 const (

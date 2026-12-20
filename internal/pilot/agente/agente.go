@@ -104,7 +104,23 @@ type Agente struct {
 	// com a resposta. Vai dentro do toolResponse, não como vídeo à parte: os dois
 	// fluxos são concorrentes e o modelo podia responder antes de ver o quadro.
 	quadroResp []byte
+
+	// pn é o painel interativo do host (nil em hosts sem painel).
+	pn host.Painel
+	// mudo: o usuário silenciou o microfone no painel. Nenhum áudio real sai.
+	mudo atomic.Bool
+	// pausaSuave: a pausa veio do usuário mexendo no mouse/teclado e termina
+	// sozinha depois de um tempo parado; Stop e Esc 2x só terminam por fala
+	// ou texto novo.
+	pausaSuave bool
+	// ultimoUsuario é o instante (UnixNano) da última entrada do usuário.
+	ultimoUsuario atomic.Int64
+	balaoSeq      atomic.Int64
 }
+
+// RetomaApos é quanto tempo o usuário precisa ficar parado para uma pausa
+// suave acabar.
+var RetomaApos = 5 * time.Second
 
 // Novo prepara o agente.
 func Novo(c Config) *Agente {
@@ -122,6 +138,7 @@ func Novo(c Config) *Agente {
 	}
 	a := &Agente{c: c, forcar: make(chan struct{}, 1), fila: make(chan sessao.Chamada, 32), cancelIDs: map[string]context.CancelFunc{}}
 	a.w, a.h = c.Host.Tamanho()
+	a.pn, _ = c.Host.(host.Painel)
 	return a
 }
 
@@ -143,14 +160,18 @@ func (a *Agente) Run(ctx context.Context) error {
 		}
 		a.connMu.RUnlock()
 	}()
-	a.c.Host.Barra(host.Ouvindo, a.textoModo())
+	a.ouvindo()
 	if a.c.Mic != nil {
 		if err := a.c.Mic.Iniciar(a.blocoAudio); err != nil {
 			return fmt.Errorf("microfone: %w", err)
 		}
 		defer a.c.Mic.Parar()
 	}
-	for _, f := range []func(context.Context){a.laçoFrames, a.laçoEntrada, a.laçoMouse, a.laçoFerramentas} {
+	fs := []func(context.Context){a.laçoFrames, a.laçoEntrada, a.laçoMouse, a.laçoFerramentas, a.laçoRetomar}
+	if a.pn != nil {
+		fs = append(fs, a.laçoControles)
+	}
+	for _, f := range fs {
 		a.wg.Add(1)
 		go func(f func(context.Context)) { defer a.wg.Done(); f(ctx) }(f)
 	}
@@ -161,6 +182,35 @@ func (a *Agente) Run(ctx context.Context) error {
 	a.c.Host.Cursor(0, 0, false)
 	a.c.Host.Barra(host.Ocioso, "")
 	return nil
+}
+
+// aviso mostra um texto ao usuário: com painel, o rótulo fica curto
+// ("Ouvindo", "Trabalhando") e o texto vai num balão; sem painel, na barra.
+func (a *Agente) aviso(e host.Estado, texto, chave string) {
+	if a.pn != nil {
+		a.c.Host.Barra(e, "")
+		if texto != "" {
+			a.pn.Balao(chave, texto)
+		}
+		return
+	}
+	a.c.Host.Barra(e, texto)
+}
+
+// ouvindo volta ao estado de espera.
+func (a *Agente) ouvindo() {
+	if a.pn != nil && a.c.Modo == politica.Dirige {
+		a.c.Host.Barra(host.Ouvindo, "")
+		return
+	}
+	a.aviso(host.Ouvindo, a.textoModo(), "modo")
+}
+
+// balaoNovo mostra uma resposta silenciosa numa cápsula própria.
+func (a *Agente) balaoNovo(texto string) {
+	if a.pn != nil {
+		a.pn.Balao("r"+strconv.FormatInt(a.balaoSeq.Add(1), 10), texto)
+	}
 }
 
 func (a *Agente) textoModo() string {
@@ -207,7 +257,7 @@ func (a *Agente) abrir(ctx context.Context) error {
 			return
 		}
 		a.logf("sessão caiu: %v; reconectando", err)
-		a.c.Host.Barra(host.Erro, "Conexão caiu, reconectando…")
+		a.aviso(host.Erro, "Conexão caiu, reconectando…", "conexao")
 		go a.reconectar(ctx)
 	}
 	a.connMu.Lock()
@@ -228,7 +278,7 @@ func (a *Agente) reconectar(ctx context.Context) {
 			a.logf("reconexão %d falhou: %v", i+1, err)
 			continue
 		}
-		a.c.Host.Barra(host.Ouvindo, a.textoModo())
+		a.ouvindo()
 		select {
 		case a.forcar <- struct{}{}:
 		default:
@@ -274,6 +324,16 @@ func (a *Agente) vigiar(ctx context.Context, cancel context.CancelFunc) {
 // ------------------------------------------------------------------ áudio
 
 func (a *Agente) blocoAudio(pcm []byte) {
+	if a.mudo.Load() {
+		// Microfone silenciado no painel: só zeros (o servidor vê o tempo
+		// passar) e a porta não vê o som real.
+		if cn := a.conn_(); cn != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = cn.Audio(ctx, make([]byte, len(pcm)))
+		}
+		return
+	}
 	r := a.porta.Bloco(time.Now(), pcm)
 	if r.Abriu {
 		a.logf("porta de áudio abriu (rms %.0f)", RMS(pcm))
@@ -322,10 +382,13 @@ func (a *Agente) aoOuvir(t string) {
 	}
 	conf, desde := a.conf, a.confDesde
 	retomou := a.pausado
-	a.pausado = false
+	a.pausado, a.pausaSuave = false, false
 	a.mu.Unlock()
 	if retomou {
-		a.c.Host.Barra(host.Ouvindo, a.textoModo())
+		a.ouvindo()
+	}
+	if a.pn != nil {
+		a.pn.Balao("modelo", "")
 	}
 	if conf != nil && time.Since(desde) > time.Second {
 		if r := politica.RespostaFalada(t); r != 0 {
@@ -348,7 +411,12 @@ func (a *Agente) aoLegenda(t string) {
 		l = "…" + string(r[len(r)-90:])
 	}
 	if !a.pausadoOuConfirmando() {
-		a.c.Host.Barra(host.Pensando, l)
+		if a.pn != nil {
+			a.c.Host.Barra(host.Pensando, "")
+			a.pn.Balao("modelo", l)
+		} else {
+			a.c.Host.Barra(host.Pensando, l)
+		}
 	}
 }
 
@@ -458,6 +526,7 @@ func (a *Agente) laçoEntrada(ctx context.Context) {
 }
 
 func (a *Agente) tratarEvento(e host.Evento) {
+	a.ultimoUsuario.Store(time.Now().UnixNano())
 	if e.Tipo == host.TeclaDesceu {
 		a.mu.Lock()
 		conf := a.conf
@@ -478,7 +547,7 @@ func (a *Agente) tratarEvento(e host.Evento) {
 			}
 		}
 		if _, parar := a.esc.Tecla(time.Now(), e.Tecla); parar {
-			a.pausar("Esc duas vezes: parei tudo", true)
+			a.parar("Esc duas vezes")
 			return
 		}
 	}
@@ -488,7 +557,7 @@ func (a *Agente) tratarEvento(e host.Evento) {
 		conf := a.conf != nil
 		a.mu.Unlock()
 		if !conf {
-			a.pausar("você assumiu o controle", false)
+			a.pausarSuave("você assumiu o controle")
 		}
 	}
 }
@@ -518,22 +587,38 @@ func (a *Agente) laçoMouse(ctx context.Context) {
 		mexeu := err == nil && a.arb.Mexeu(x, y)
 		a.inj.Unlock()
 		if mexeu {
-			a.pausar("você mexeu no mouse", false)
+			a.ultimoUsuario.Store(time.Now().UnixNano())
+			a.pausarSuave("você mexeu no mouse")
 		}
 	}
 }
 
-// pausar interrompe a ação em curso e rejeita novas até o usuário falar.
-func (a *Agente) pausar(motivo string, limpar bool) {
+// pausarSuave interrompe a ação porque o usuário pegou o mouse ou o teclado.
+// A pausa acaba sozinha quando ele fica parado (laçoRetomar).
+func (a *Agente) pausarSuave(motivo string) { a.pausar(motivo, false) }
+
+// parar é o Stop de verdade: cancela a ação em curso, descarta as pedidas e
+// recusa novas até o usuário falar ou escrever. Não encerra a sessão.
+func (a *Agente) parar(motivo string) { a.pausar(motivo, true) }
+
+// pausar interrompe a ação em curso e rejeita novas. Com duro=false (usuário
+// mexeu) a pausa termina sozinha; com duro=true (Stop, Esc 2x) só termina
+// quando o usuário falar ou escrever.
+func (a *Agente) pausar(motivo string, duro bool) {
+	limpar := duro
 	a.mu.Lock()
 	ja := a.pausado
 	a.pausado = true
+	a.pausaSuave = !duro && (!ja || a.pausaSuave)
 	a.agindoAte = time.Time{}
 	cancel := a.cancelAcao
 	conf := a.conf
 	a.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if duro {
+		a.descartarFila()
 	}
 	if conf != nil {
 		select {
@@ -545,9 +630,121 @@ func (a *Agente) pausar(motivo string, limpar bool) {
 		a.c.Host.Limpar()
 	}
 	a.c.Host.Cursor(0, 0, false)
-	a.c.Host.Barra(host.Pausado, "Pausado: "+motivo+". Fale para continuar.")
+	if duro {
+		a.aviso(host.Pausado, "Parei: "+motivo+". Fale ou escreva para continuar.", "pausa")
+	} else {
+		a.aviso(host.Pausado, "Pausado: "+motivo+". Continuo quando você parar.", "pausa")
+	}
 	if !ja {
-		a.logf("pausado: %s", motivo)
+		a.logf("pausado: %s (duro=%v)", motivo, duro)
+	}
+}
+
+// descartarFila responde "cancelado" às ferramentas que ainda não começaram.
+func (a *Agente) descartarFila() {
+	for {
+		select {
+		case c := <-a.fila:
+			go a.responder(c, map[string]any{"ok": false, "erro": "o usuário apertou Stop: tarefa cancelada. Não continue; espere ele falar ou escrever."}, nil)
+		default:
+			return
+		}
+	}
+}
+
+// laçoRetomar termina a pausa suave depois que o usuário ficou parado.
+func (a *Agente) laçoRetomar(ctx context.Context) {
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		a.mu.Lock()
+		suave := a.pausado && a.pausaSuave && a.conf == nil
+		a.mu.Unlock()
+		if !suave || time.Since(time.Unix(0, a.ultimoUsuario.Load())) < RetomaApos {
+			continue
+		}
+		a.mu.Lock()
+		if !a.pausado || !a.pausaSuave {
+			a.mu.Unlock()
+			continue
+		}
+		a.pausado, a.pausaSuave = false, false
+		a.mu.Unlock()
+		a.logf("pausa suave terminou: usuário parado")
+		a.ouvindo()
+		if cn := a.conn_(); cn != nil {
+			c, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = cn.Texto(c, "[sistema] O usuário parou de mexer no computador. Olhe a tela antes de qualquer ação; se a tarefa ainda faz sentido, continue, senão pergunte.")
+			cancel()
+		}
+		select {
+		case a.forcar <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// laçoControles trata os cliques do painel: Stop, mudo e texto digitado.
+func (a *Agente) laçoControles(ctx context.Context) {
+	ch := a.pn.Controles()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c := <-ch:
+			a.tratarControle(ctx, c)
+		}
+	}
+}
+
+func (a *Agente) tratarControle(ctx context.Context, c host.Controle) {
+	switch c.Tipo {
+	case host.Parar:
+		a.parar("Stop")
+	case host.Silenciar:
+		a.mudo.Store(c.Ligado)
+		a.pn.Silenciado(c.Ligado)
+		a.logf("microfone silenciado=%v", c.Ligado)
+	case host.Digitado:
+		a.aoDigitar(ctx, c.Texto)
+	}
+}
+
+// aoDigitar manda ao modelo o que o usuário escreveu no painel. Vale como
+// pedido novo: retoma qualquer pausa e zera os contadores do disjuntor.
+func (a *Agente) aoDigitar(ctx context.Context, t string) {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return
+	}
+	a.logf("digitado: %q", t)
+	a.mu.Lock()
+	a.falouEm = time.Now()
+	a.cliquesRec, a.acoesPedido = nil, 0
+	retomou := a.pausado
+	a.pausado, a.pausaSuave = false, false
+	a.mu.Unlock()
+	if retomou {
+		a.ouvindo()
+	}
+	if a.pn != nil {
+		a.pn.Balao("modelo", "")
+	}
+	if cn := a.conn_(); cn != nil {
+		c, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := cn.Texto(c, t); err != nil {
+			a.logf("texto: %v", err)
+		}
+	}
+	select {
+	case a.forcar <- struct{}{}:
+	default:
 	}
 }
 
@@ -636,7 +833,7 @@ func (a *Agente) executar(ctx context.Context, c sessao.Chamada) map[string]any 
 		return map[string]any{"ok": true}
 	case "say":
 		t := str(c.Args, "text")
-		a.c.Host.Barra(host.Pensando, t)
+		a.mostrarResposta(host.Pensando, t)
 		return map[string]any{"ok": true}
 	case "check":
 		return a.conferir(ctx)
@@ -657,10 +854,21 @@ func (a *Agente) executar(ctx context.Context, c sessao.Chamada) map[string]any 
 		a.agindoAte = time.Time{}
 		a.mu.Unlock()
 		a.c.Host.Cursor(0, 0, false)
-		a.c.Host.Barra(est, t)
+		a.mostrarResposta(est, t)
 		return map[string]any{"ok": true}
 	}
 	return map[string]any{"ok": false, "erro": "ferramenta desconhecida: " + c.Nome}
+}
+
+// mostrarResposta é o texto que o modelo quer que o usuário leia (say, done):
+// num balão, se houver painel; senão na barra.
+func (a *Agente) mostrarResposta(e host.Estado, t string) {
+	if a.pn != nil {
+		a.c.Host.Barra(e, "")
+		a.balaoNovo(t)
+		return
+	}
+	a.c.Host.Barra(e, t)
 }
 
 func str(m map[string]any, k string) string {
@@ -776,7 +984,7 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	desc := descrever(acao, str(c.Args, "what"), texto)
 	switch v.Nivel {
 	case politica.Negar:
-		a.c.Host.Barra(host.Verificando, "Bloqueado: "+v.Motivo)
+		a.aviso(host.Verificando, "Bloqueado: "+v.Motivo, "bloqueio")
 		return map[string]any{"ok": false, "bloqueado": true, "erro": v.Motivo + ". Use point/draw para mostrar ao usuário, ou diga o que ele deve fazer."}
 	case politica.Confirmar:
 		if a.c.Modo == politica.Dirige {
@@ -790,7 +998,7 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 			a.c.Host.Cursor(x, y, true)
 			a.c.Host.Marcar(host.Marca{Tipo: host.Circulo, X1: x, Y1: y, X2: a.raio(30)})
 		}
-		a.c.Host.Barra(host.Agindo, "Simulação: faria "+desc)
+		a.aviso(host.Agindo, "Simulação: faria "+desc, "simulacao")
 		return map[string]any{"ok": true, "simulado": true, "nota": "modo simulação: nada foi executado; a tela não mudou"}
 	}
 	if ctx.Err() != nil {
@@ -1068,7 +1276,7 @@ func (a *Agente) confirmar(ctx context.Context, desc, motivo string) bool {
 		a.conf = nil
 		a.mu.Unlock()
 	}()
-	a.c.Host.Barra(host.Confirmar, "Confirma? "+desc+" — diga “sim” ou aperte Enter · Esc nega")
+	a.aviso(host.Confirmar, "Confirma? "+desc+" — diga “sim” ou aperte Enter · Esc nega", "confirma")
 	a.logf("confirmação pedida: %s (%s)", desc, motivo)
 	select {
 	case r := <-ch:
@@ -1079,6 +1287,6 @@ func (a *Agente) confirmar(ctx context.Context, desc, motivo string) bool {
 	case <-ctx.Done():
 	case <-time.After(a.c.EsperaConfirmacao):
 	}
-	a.c.Host.Barra(host.Ouvindo, "Cancelado: "+desc)
+	a.aviso(host.Ouvindo, "Cancelado: "+desc, "confirma")
 	return false
 }

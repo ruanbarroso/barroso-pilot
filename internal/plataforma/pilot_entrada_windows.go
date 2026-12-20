@@ -135,6 +135,10 @@ type phEntrada struct {
 	vivo     atomic.Bool
 	perdidos atomic.Uint64
 
+	// digitando é verdadeiro enquanto o campo de texto do painel está aberto:
+	// as teclas são do campo e não contam como o usuário assumindo o controle.
+	digitando atomic.Bool
+
 	mu  sync.Mutex // instalar/soltar
 	tid atomic.Uint32
 	fim chan struct{}
@@ -181,6 +185,9 @@ func (e *phEntrada) tecla(w uintptr, k *kbdllhookstruct) {
 		return
 	}
 	e.usuario.Add(1)
+	if e.digitando.Load() {
+		return
+	}
 	e.emitir(host.Evento{Tipo: host.TeclaDesceu, Tecla: phNomeTecla(k.VkCode), X: int(e.px.Load()), Y: int(e.py.Load())})
 }
 
@@ -192,12 +199,21 @@ func (e *phEntrada) mouse(w uintptr, m *phMouseLL) {
 		return
 	}
 	ev := host.Evento{X: int(m.Pt.X), Y: int(m.Pt.Y)}
+	noPainel := false
+	if p := phPainelAtual.Load(); p != nil {
+		noPainel = p.contem(m.Pt.X, m.Pt.Y)
+	}
 	switch w {
 	case phWmMouseMove:
 		ev.Tipo = host.Moveu
 	case phWmLButtonDown, phWmRButtonDown, phWmMButtonDown, phWmXButtonDown:
-		ev.Tipo = host.BotaoDesceu
 		e.usuario.Add(1)
+		if noPainel {
+			// Clique nos controles do próprio Pilot (Stop, mudo, arrastar):
+			// não é o usuário assumindo o mouse do aplicativo.
+			return
+		}
+		ev.Tipo = host.BotaoDesceu
 	case phWmMouseWheel, phWmMouseHWheel:
 		ev.Tipo = host.Rolou
 		e.usuario.Add(1)
