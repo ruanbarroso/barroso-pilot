@@ -32,7 +32,9 @@ type Conn interface {
 	Audio(ctx context.Context, pcm []byte) error
 	Quadro(ctx context.Context, jpeg []byte) error
 	Texto(ctx context.Context, t string) error
-	Resposta(ctx context.Context, c sessao.Chamada, r map[string]any) error
+	// Resposta devolve o resultado da ferramenta; jpeg (opcional) é a tela que
+	// o modelo deve ver junto com ele.
+	Resposta(ctx context.Context, c sessao.Chamada, r map[string]any, jpeg []byte) error
 	Fechar()
 	Fim() <-chan struct{}
 }
@@ -52,10 +54,9 @@ type Config struct {
 
 // Agente é uma sessão de copiloto.
 type Agente struct {
-	c  Config
-	w  int // tela em px
-	h  int
-	sw int // largura do frame enviado, para medir o raio dos círculos
+	c Config
+	w int // tela em px
+	h int
 
 	connMu sync.RWMutex
 	conn   Conn
@@ -89,6 +90,11 @@ type Agente struct {
 	// semSucesso é verdadeiro quando a última ação mutante foi negada, bloqueada
 	// ou falhou e nenhuma ação deu certo depois.
 	semSucesso string
+
+	// quadroResp é a tela (JPEG) que a ferramenta em curso quer entregar junto
+	// com a resposta. Vai dentro do toolResponse, não como vídeo à parte: os dois
+	// fluxos são concorrentes e o modelo podia responder antes de ver o quadro.
+	quadroResp []byte
 }
 
 // Novo prepara o agente.
@@ -359,14 +365,33 @@ func (a *Agente) enviarQuadro(img captura.Miniatura, jpg []byte) {
 	a.mu.Unlock()
 }
 
+// entregarQuadro guarda o quadro para ir dentro da resposta da ferramenta em
+// curso e o registra como o último que o modelo viu.
+func (a *Agente) entregarQuadro(img captura.Miniatura, jpg []byte) {
+	a.mu.Lock()
+	a.quadroResp = jpg
+	a.ultimoEnv, a.envEm = img, time.Now()
+	a.mu.Unlock()
+}
+
 func (a *Agente) capturar() (captura.Miniatura, []byte, error) {
+	return a.capturarMira(-1, -1)
+}
+
+// capturarMira captura a tela; com mx,my >= 0 desenha uma mira vermelha nesse
+// pixel só no JPEG enviado (a miniatura de comparação fica sem ela). O
+// overlay do Pilot não aparece na captura, então a mira é o que mostra ao
+// modelo onde o clique caiu.
+func (a *Agente) capturarMira(mx, my int) (captura.Miniatura, []byte, error) {
 	img, err := a.c.Host.Capturar()
 	if err != nil {
 		return captura.Miniatura{}, nil, err
 	}
 	mini := captura.NovaMiniatura(img)
+	if mx >= 0 && my >= 0 {
+		img = captura.Mira(img, mx, my)
+	}
 	red := captura.Reduzir(img, a.c.MaxLado)
-	a.sw = red.Bounds().Dx()
 	jpg, err := captura.JPEG(red, 70)
 	return mini, jpg, err
 }
@@ -522,7 +547,7 @@ func (a *Agente) aoChamar(c sessao.Chamada) {
 	select {
 	case a.fila <- c:
 	default:
-		go a.responder(c, map[string]any{"ok": false, "erro": "fila cheia"})
+		go a.responder(c, map[string]any{"ok": false, "erro": "fila cheia"}, nil)
 	}
 }
 
@@ -536,14 +561,14 @@ func (a *Agente) aoCancelar(ids []string) {
 	}
 }
 
-func (a *Agente) responder(c sessao.Chamada, r map[string]any) {
+func (a *Agente) responder(c sessao.Chamada, r map[string]any, jpg []byte) {
 	cn := a.conn_()
 	if cn == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := cn.Resposta(ctx, c, r); err != nil {
+	if err := cn.Resposta(ctx, c, r, jpg); err != nil {
 		a.logf("resposta %s: %v", c.Nome, err)
 	}
 }
@@ -562,15 +587,20 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 			}
 			a.mu.Unlock()
 			a.ocupa.Store(true)
+			a.mu.Lock()
+			a.quadroResp = nil
+			a.mu.Unlock()
 			res := a.executar(actx, c)
 			a.ocupa.Store(false)
 			a.mu.Lock()
+			jpg := a.quadroResp
+			a.quadroResp = nil
 			a.cancelAcao = nil
 			delete(a.cancelIDs, c.ID)
 			a.mu.Unlock()
 			cancel()
 			a.logf("%s %v -> %v", c.Nome, c.Args, res)
-			a.responder(c, res)
+			a.responder(c, res, jpg)
 		}
 	}
 }
@@ -677,7 +707,7 @@ func (a *Agente) conferir(ctx context.Context) map[string]any {
 	a.mu.Lock()
 	antes, acaoEm := a.antesAcao, a.acaoEm
 	a.mu.Unlock()
-	a.enviarQuadro(mini, jpg)
+	a.entregarQuadro(mini, jpg)
 	r := map[string]any{"ok": true, "tela_mudou_desde_a_ultima_acao": captura.Mudou(antes, mini)}
 	if !acaoEm.IsZero() {
 		r["ms_desde_a_ultima_acao"] = time.Since(acaoEm).Milliseconds()
@@ -768,15 +798,23 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	a.mu.Lock()
 	a.agindoAte = time.Now().Add(3 * time.Second)
 	a.mu.Unlock()
-	// Espera a tela assentar e manda o quadro novo antes da resposta.
-	mudou := a.esperarTela(ctx, antes)
+	// Espera a tela assentar; o quadro novo vai dentro da resposta.
+	mx, my := -1, -1
+	if acao == "click" || acao == "double_click" || acao == "right_click" || acao == "move" {
+		mx, my = x, y
+	}
+	mudou := a.esperarTela(ctx, antes, mx, my)
 	a.mu.Lock()
 	pausado = a.pausado
 	a.mu.Unlock()
 	if pausado {
 		return map[string]any{"ok": false, "erro": "o usuário assumiu o controle logo depois da ação"}
 	}
-	return map[string]any{"ok": true, "tela_mudou": mudou}
+	r := map[string]any{"ok": true, "tela_mudou": mudou}
+	if mx >= 0 {
+		r["mira"] = "a tela anexa mostra uma mira vermelha onde o clique caiu. Confira se a mira está em cima do alvo e se o efeito esperado apareceu; se não, o clique errou: corrija a coordenada."
+	}
+	return r
 }
 
 func descrever(acao, oque, texto string) string {
@@ -868,8 +906,8 @@ func clamp(v, m int) int {
 }
 
 // esperarTela espera a tela mudar depois da ação (até 1,5 s), deixa assentar
-// e manda o quadro novo ao modelo.
-func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura) bool {
+// e guarda o quadro novo para ir junto da resposta ao modelo.
+func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura, mx, my int) bool {
 	inicio := time.Now()
 	mudou := false
 	var mini captura.Miniatura
@@ -879,7 +917,7 @@ func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura) bool 
 		case <-ctx.Done():
 		case <-time.After(150 * time.Millisecond):
 		}
-		m, j, err := a.capturar()
+		m, j, err := a.capturarMira(mx, my)
 		if err != nil {
 			continue
 		}
@@ -890,7 +928,7 @@ func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura) bool 
 			case <-time.After(250 * time.Millisecond): // deixa a animação assentar
 			case <-ctx.Done():
 			}
-			if m2, j2, err := a.capturar(); err == nil {
+			if m2, j2, err := a.capturarMira(mx, my); err == nil {
 				mini, jpg = m2, j2
 			}
 			break
@@ -903,7 +941,7 @@ func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura) bool 
 		}
 	}
 	if jpg != nil {
-		a.enviarQuadro(mini, jpg)
+		a.entregarQuadro(mini, jpg)
 	}
 	return mudou
 }

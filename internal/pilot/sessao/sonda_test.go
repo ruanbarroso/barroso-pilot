@@ -39,7 +39,7 @@ func TestSondaReal(t *testing.T) {
 	select {
 	case x := <-cham:
 		t.Logf("chamada %s %v em %v", x.Nome, x.Args, time.Since(ini))
-		s.Resposta(ctx, x, map[string]any{"ok": true})
+		s.Resposta(ctx, x, map[string]any{"ok": true}, nil)
 	case <-time.After(30 * time.Second):
 		t.Fatal("sem chamada")
 	}

@@ -5,7 +5,9 @@ package captura
 import (
 	"bytes"
 	"image"
+	"image/color"
 	"image/jpeg"
+	"math"
 )
 
 // Reduzir devolve a imagem com o maior lado <= max, mantendo a proporção
@@ -106,4 +108,35 @@ func Mudou(a, b Miniatura) bool {
 	}
 	n := len(a.Pix)
 	return float64(soma)/float64(n) >= 0.5 || float64(mudados)/float64(n) >= 0.0025
+}
+
+// Mira devolve uma cópia de img com uma mira vermelha (anel e cruz) em (x, y),
+// que são pixels de img. Serve para o modelo ver onde o clique caiu.
+func Mira(src *image.RGBA, x, y int) *image.RGBA {
+	b := src.Bounds()
+	dst := image.NewRGBA(b)
+	copy(dst.Pix, src.Pix)
+	const r = 16
+	pinta := func(px, py int, vermelho bool) {
+		if image.Pt(px, py).In(b) {
+			c := color.RGBA{255, 0, 0, 255}
+			if !vermelho {
+				c = color.RGBA{255, 255, 255, 255}
+			}
+			dst.SetRGBA(px, py, c)
+		}
+	}
+	for d := -r - 6; d <= r+6; d++ {
+		for _, w := range []int{-1, 0, 1} {
+			pinta(x+d, y+w, w == 0)
+			pinta(x+w, y+d, w == 0)
+		}
+	}
+	for a := 0; a < 720; a++ {
+		s, c := math.Sincos(float64(a) * math.Pi / 360)
+		for _, rr := range []float64{r - 1, r, r + 1} {
+			pinta(x+int(math.Round(rr*c)), y+int(math.Round(rr*s)), rr == r)
+		}
+	}
+	return dst
 }

@@ -73,6 +73,11 @@ type Sessao struct {
 	fim  chan struct{}
 
 	Servido string // header x-served-model, se houver
+
+	// imagemNaResposta anexa a tela à resposta da ferramenta (functionResponse.parts)
+	// em vez de mandá-la como vídeo à parte: vídeo e toolResponse são fluxos
+	// concorrentes e o modelo pode responder antes de processar o quadro.
+	imagemNaResposta bool
 }
 
 // URL monta o endereço sem expor a chave do BK na query.
@@ -169,7 +174,7 @@ func Abrir(ctx context.Context, c Config, ev Eventos) (*Sessao, error) {
 		return nil, err
 	}
 	conn.SetReadLimit(16 << 20)
-	s := &Sessao{conn: conn, ev: ev, fim: make(chan struct{})}
+	s := &Sessao{conn: conn, ev: ev, fim: make(chan struct{}), imagemNaResposta: c.Base != HostGoog}
 	if resp != nil {
 		s.Servido = resp.Header.Get("x-served-model")
 	}
@@ -291,10 +296,19 @@ func (s *Sessao) FimDeAudio(ctx context.Context) error {
 	return s.enviar(ctx, map[string]any{"realtimeInput": map[string]any{"audioStreamEnd": true}})
 }
 
-// Resposta devolve o resultado de uma ferramenta.
-func (s *Sessao) Resposta(ctx context.Context, c Chamada, resultado map[string]any) error {
-	return s.enviar(ctx, map[string]any{"toolResponse": map[string]any{"functionResponses": []map[string]any{{
-		"id": c.ID, "name": c.Nome, "response": resultado}}}})
+// Resposta devolve o resultado de uma ferramenta. Com jpeg, a imagem vai junto
+// da resposta, então o modelo só continua depois de ver exatamente essa tela.
+func (s *Sessao) Resposta(ctx context.Context, c Chamada, resultado map[string]any, jpeg []byte) error {
+	fr := map[string]any{"id": c.ID, "name": c.Nome, "response": resultado}
+	if len(jpeg) > 0 {
+		if s.imagemNaResposta {
+			fr["parts"] = []map[string]any{{"inlineData": map[string]any{
+				"mimeType": MimeJPEG, "data": base64.StdEncoding.EncodeToString(jpeg)}}}
+		} else if err := s.Quadro(ctx, jpeg); err != nil {
+			return err
+		}
+	}
+	return s.enviar(ctx, map[string]any{"toolResponse": map[string]any{"functionResponses": []map[string]any{fr}}})
 }
 
 // Fechar encerra a conexão.
