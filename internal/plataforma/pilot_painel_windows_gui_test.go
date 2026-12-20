@@ -203,13 +203,13 @@ func TestPainelWindowsGUI(t *testing.T) {
 		if topo := phJanelaEm(x, y); topo != p.hwnd.Load() {
 			t.Skipf("painel não está no topo (topo=%#x)", topo)
 		}
-		if err := h.Arrastar(x, y, w-60, hh-120); err != nil {
+		if err := h.Arrastar(x, y, 60, 120); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(500 * time.Millisecond)
 		_, anc, _ := p.Posicao()
-		if anc != phAncoraBaixoDir {
-			t.Errorf("âncora = %d, queria canto inferior direito (%d)", anc, phAncoraBaixoDir)
+		if anc != phAncoraTopoEsq {
+			t.Errorf("âncora = %d, queria canto superior esquerdo (%d)", anc, phAncoraTopoEsq)
 		}
 	})
 

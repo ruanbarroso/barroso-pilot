@@ -193,7 +193,8 @@ func (p *phPainel) desviar(x, y int) {
 func (p *phPainel) px(v int) int { return int(float64(v)*p.k + 0.5) }
 
 func phNovoPainel(sw, sh int) (*phPainel, error) {
-	p := &phPainel{ctl: make(chan host.Controle, 16), k: phEscalaDPI(), sw: sw, sh: sh}
+	// Nasce no canto inferior direito: o topo cobre as abas do navegador.
+	p := &phPainel{ctl: make(chan host.Controle, 16), k: phEscalaDPI(), sw: sw, sh: sh, ancora: phAncoraBaixoDir}
 	if !phPainelAtual.CompareAndSwap(nil, p) {
 		return nil, errors.New("já existe um painel do Pilot neste processo")
 	}
