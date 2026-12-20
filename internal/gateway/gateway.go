@@ -374,6 +374,74 @@ func (c *Cliente) Chat(ctx context.Context, model, system, user string) (string,
 // gemini-robotics-er-2-preview acertaram 4/4; o modelo da Live errava.
 const ModeloApontar = "barroso-image-see"
 
+// ModeloApontarRapido é o primeiro a ser tentado: mesma precisão no benchmark
+// sintético de 39 alvos (39/39, erro < 22 px em 1280x720), p50 1,4 s contra
+// 2,6 s do barroso-image-see e 2,7 s do gemini-robotics-er-2-preview.
+const ModeloApontarRapido = "gemini-3.1-flash-lite"
+
+// hedgeApontar é quanto o modelo rápido tem sozinho antes de o preciso
+// começar em paralelo.
+const hedgeApontar = 2500 * time.Millisecond
+
+type respApontar struct {
+	p   Ponto
+	ok  bool
+	err error
+}
+
+// ApontarRapido pede ao modelo rápido e, se ele demorar mais que hedgeApontar
+// ou falhar (limite, sobrecarga, resposta inválida), dispara o preciso em
+// paralelo. Vale a primeira resposta com ponto; só o preciso pode declarar
+// "não está visível". Pior caso ≈ hedge + latência do preciso, não a soma dos
+// timeouts.
+func (c *Cliente) ApontarRapido(ctx context.Context, jpeg []byte, alvo, contexto string) (Ponto, bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rapido := make(chan respApontar, 1)
+	preciso := make(chan respApontar, 1)
+	go func() {
+		p, ok, err := c.Apontar(ctx, ModeloApontarRapido, jpeg, alvo, contexto)
+		rapido <- respApontar{p, ok, err}
+	}()
+	lancado := false
+	lanca := func() {
+		if !lancado {
+			lancado = true
+			go func() {
+				p, ok, err := c.Apontar(ctx, ModeloApontar, jpeg, alvo, contexto)
+				preciso <- respApontar{p, ok, err}
+			}()
+		}
+	}
+	espera := time.NewTimer(hedgeApontar)
+	defer espera.Stop()
+	rapidoCh, precisoCh := (<-chan respApontar)(rapido), (<-chan respApontar)(preciso)
+	for {
+		select {
+		case r := <-rapidoCh:
+			rapidoCh = nil
+			if r.err == nil && r.ok {
+				return r.p, true, nil
+			}
+			lanca() // falhou ou "não vejo": o preciso decide
+			if precisoCh == nil {
+				precisoCh = preciso
+			}
+		case <-espera.C:
+			lanca()
+			precisoCh = preciso
+		case r := <-precisoCh:
+			if r.err != nil && rapidoCh != nil {
+				precisoCh = nil // o rápido ainda pode responder
+				continue
+			}
+			return r.p, r.ok, r.err
+		case <-ctx.Done():
+			return Ponto{}, false, ctx.Err()
+		}
+	}
+}
+
 // Ponto é uma posição na grade 0-1000 (origem no canto superior esquerdo).
 type Ponto struct{ X, Y float64 }
 
@@ -401,7 +469,7 @@ func (c *Cliente) Apontar(ctx context.Context, model string, jpeg []byte, alvo, 
 			},
 		}},
 		"temperature": 0,
-		"max_tokens":  1500,
+		"max_tokens":  600,
 		"stream":      false,
 	})
 	if err != nil {

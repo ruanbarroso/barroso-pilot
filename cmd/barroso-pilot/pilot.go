@@ -63,7 +63,7 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 	if dest.Provider != config.ProviderGoogle {
 		gw := gateway.Novo(dest.BaseURL, dest.APIKey)
 		localizar = func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error) {
-			p, ok, err := gw.Apontar(ctx, gateway.ModeloApontar, jpg, alvo, contexto)
+			p, ok, err := gw.ApontarRapido(ctx, jpg, alvo, contexto)
 			return p.X, p.Y, ok, err
 		}
 	}

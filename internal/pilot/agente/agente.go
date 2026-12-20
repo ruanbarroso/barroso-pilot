@@ -73,6 +73,7 @@ type Agente struct {
 	mu         sync.Mutex
 	pausado    bool
 	agindoAte  time.Time // atividade recente: vigia o mouse até aqui
+	ultimaResp time.Time // quando a última resposta de ferramenta foi devolvida (mede o tempo do modelo)
 	falouEm    time.Time
 	fala       strings.Builder
 	legenda    strings.Builder
@@ -797,6 +798,7 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 			a.mu.Lock()
 			a.quadroResp = nil
 			a.mu.Unlock()
+			ini := time.Now()
 			res := a.executar(actx, c)
 			a.ocupa.Store(false)
 			a.mu.Lock()
@@ -807,7 +809,17 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 			a.mu.Unlock()
 			cancel()
 			a.logf("%s %v -> %v", c.Nome, c.Args, res)
+			a.mu.Lock()
+			pensou := time.Duration(0)
+			if !a.ultimaResp.IsZero() {
+				pensou = ini.Sub(a.ultimaResp)
+			}
+			a.mu.Unlock()
 			a.responder(c, res, jpg)
+			a.mu.Lock()
+			a.ultimaResp = time.Now()
+			a.mu.Unlock()
+			a.logf("tempos %s: modelo %dms desde a última resposta · ferramenta %dms", c.Nome, pensou.Milliseconds(), time.Since(ini).Milliseconds())
 		}
 	}
 }
@@ -1037,7 +1049,9 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	if acao == "click" || acao == "double_click" || acao == "right_click" || acao == "move" {
 		mx, my = x, y
 	}
+	te := time.Now()
 	mudou := a.esperarTela(ctx, antes, mx, my)
+	a.logf("esperarTela levou %dms (mudou=%v)", time.Since(te).Milliseconds(), mudou)
 	a.mu.Lock()
 	pausado = a.pausado
 	a.mu.Unlock()
@@ -1078,7 +1092,9 @@ func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]a
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	t0 := time.Now()
 	gx, gy, ok, err := a.c.Localizar(cctx, jpg, alvo, strings.TrimSpace(fala))
+	a.logf("localizador levou %dms", time.Since(t0).Milliseconds())
 	if err != nil {
 		a.logf("localizar %q: %v (mantém a coordenada do modelo)", alvo, err)
 		return ""
@@ -1233,7 +1249,7 @@ func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura, mx, m
 	for time.Since(inicio) < 1500*time.Millisecond && ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(100 * time.Millisecond):
 		}
 		m, j, err := a.capturarMira(mx, my)
 		if err != nil {
@@ -1243,7 +1259,7 @@ func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura, mx, m
 		if captura.Mudou(antes, m) {
 			mudou = true
 			select {
-			case <-time.After(250 * time.Millisecond): // deixa a animação assentar
+			case <-time.After(150 * time.Millisecond): // deixa a animação assentar
 			case <-ctx.Done():
 			}
 			if m2, j2, err := a.capturarMira(mx, my); err == nil {
@@ -1251,11 +1267,9 @@ func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura, mx, m
 			}
 			break
 		}
-		if time.Since(inicio) >= 450*time.Millisecond && !mudou {
-			// nada mudou em 450 ms: devolve já, o modelo decide
-			if time.Since(inicio) >= 900*time.Millisecond {
-				break
-			}
+		if time.Since(inicio) >= 500*time.Millisecond {
+			// nada mudou em 500 ms: devolve já, o modelo decide
+			break
 		}
 	}
 	if jpg != nil {

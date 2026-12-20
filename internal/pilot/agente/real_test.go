@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruanbarroso/barroso-pilot/internal/gateway"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ferramentas"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
@@ -68,19 +69,40 @@ func TestRealClique(t *testing.T) {
 	draw.Draw(img, img.Bounds(), pi, pi.Bounds().Min, draw.Src)
 	kb, _ := os.ReadFile("/tmp/.bkk")
 	chave := strings.TrimSpace(string(kb))
+	var loc func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error)
+	if os.Getenv("PILOT_LOC") != "nenhum" {
+		gw := gateway.Novo("https://keys.barroso.tec.br/v1", chave)
+		loc = func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error) {
+			var p gateway.Ponto
+			var ok bool
+			var err error
+			if os.Getenv("PILOT_LOC") == "lento" {
+				p, ok, err = gw.Apontar(ctx, gateway.ModeloApontar, jpg, alvo, contexto)
+			} else {
+				p, ok, err = gw.ApontarRapido(ctx, jpg, alvo, contexto)
+			}
+			return p.X, p.Y, ok, err
+		}
+	}
 	acertos := 0
+	var lats []time.Duration
 	for i := 0; i < n; i++ {
 		h := &telaFalsa{hostFalso: hostFalso{ev: make(chan host.Evento, 8)}, img: img, clique: make(chan [2]int, 4)}
 		var mu sync.Mutex
 		var logs strings.Builder
 		sc := sessao.Config{Chave: chave, Modelo: "barroso-live", Instrucao: ferramentas.Instrucao, Ferramentas: ferramentas.Declaracoes()}
-		ag := Novo(Config{Host: h, Modo: politica.Dirige, Log: writerFunc(func(p []byte) { mu.Lock(); logs.Write(p); mu.Unlock() }),
+		var t0 time.Time
+		ag := Novo(Config{Localizar: loc, Host: h, Modo: politica.Dirige, Log: writerFunc(func(p []byte) { mu.Lock(); logs.Write(p); mu.Unlock() }),
 			Abrir: func(ctx context.Context, ev sessao.Eventos, handle string) (Conn, error) {
 				s, err := sessao.Abrir(ctx, sc, ev)
 				if err != nil {
 					return nil, err
 				}
-				go func() { time.Sleep(1500 * time.Millisecond); _ = s.Texto(ctx, os.Getenv("PILOT_PEDIDO")) }()
+				go func() {
+					time.Sleep(1500 * time.Millisecond)
+					t0 = time.Now()
+					_ = s.Texto(ctx, os.Getenv("PILOT_PEDIDO"))
+				}()
 				return s, nil
 			}})
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -91,7 +113,9 @@ func TestRealClique(t *testing.T) {
 			if ok {
 				acertos++
 			}
-			t.Logf("REAL %d clique em %v dentro=%v", i, p, ok)
+			d := time.Since(t0)
+			lats = append(lats, d)
+			t.Logf("REAL %d clique em %v dentro=%v pedido->clique %.1fs", i, p, ok, d.Seconds())
 		case <-ctx.Done():
 			t.Logf("REAL %d sem clique", i)
 		}
@@ -103,7 +127,7 @@ func TestRealClique(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	t.Logf("REAL acertos %d/%d", acertos, n)
+	t.Logf("REAL acertos %d/%d latências %v", acertos, n, lats)
 }
 
 type writerFunc func([]byte)

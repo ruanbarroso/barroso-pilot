@@ -108,7 +108,7 @@ func Setup(c Config) map[string]any {
 		"outputAudioTranscription": map[string]any{},
 		"contextWindowCompression": map[string]any{"slidingWindow": map[string]any{}},
 		"realtimeInputConfig": map[string]any{
-			"automaticActivityDetection": map[string]any{"silenceDurationMs": 700},
+			"automaticActivityDetection": map[string]any{"silenceDurationMs": 450},
 		},
 	}
 	if c.Instrucao != "" {
