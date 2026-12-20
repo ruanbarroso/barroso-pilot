@@ -23,7 +23,7 @@ import (
 const (
 	Owner      = "ruanbarroso"
 	Repository = "barroso-pilot"
-	Intervalo  = 24 * time.Hour
+	Intervalo  = time.Hour
 	maxAPI     = 2 << 20
 	maxChecks  = 1 << 20
 	maxBinary  = 64 << 20

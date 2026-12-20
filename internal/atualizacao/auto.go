@@ -1,7 +1,7 @@
 //go:build windows || darwin || linux
 
 // Package atualizacao mantém o binário do pilot na última release estável:
-// checa o GitHub uma vez por dia, baixa com verificação de SHA-256 e
+// checa o GitHub a cada hora, baixa com verificação de SHA-256 e
 // `-version`, e troca o executável por um helper quando o app está ocioso.
 package atualizacao
 
@@ -25,7 +25,7 @@ type Deps struct {
 	PedirTroca func(func() bool)
 }
 
-// Rodar checa imediatamente e depois a cada 24 h. Erros só logam: o ditado
+// Rodar checa imediatamente e depois a cada hora. Erros só logam: o ditado
 // nunca é afetado.
 func Rodar(ctx context.Context, d Deps) {
 	atual, ok := ParseVersao(d.Versao)

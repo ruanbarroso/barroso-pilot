@@ -117,7 +117,7 @@ func run() int {
 
 	pref := config.Carregar()
 	if !*ditado && *arquivo == "" {
-		return rodarComAtalho(log, pref, Versao)
+		return rodarComAtalho(log, pref, Versao, readyPath)
 	}
 	dest, err := config.Resolver(pref)
 	if err != nil {

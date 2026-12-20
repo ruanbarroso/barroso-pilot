@@ -6,9 +6,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"time"
 
+	"github.com/ruanbarroso/barroso-pilot/internal/atualizacao"
 	"github.com/ruanbarroso/barroso-pilot/internal/config"
 	"github.com/ruanbarroso/barroso-pilot/internal/plataforma"
 )
@@ -28,6 +30,7 @@ type atalhoPilot struct {
 	apertado bool
 	cancela  context.CancelFunc
 	fim      chan struct{}
+	trocando bool // atualização em andamento: não abre sessão nova
 }
 
 func (a *atalhoPilot) Pressionou() {
@@ -69,6 +72,9 @@ func (a *atalhoPilot) alternar() {
 		a.cancela()
 		return
 	}
+	if a.trocando {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	fim := make(chan struct{})
 	a.cancela, a.fim = cancel, fim
@@ -84,14 +90,64 @@ func (a *atalhoPilot) alternar() {
 	}()
 }
 
+// ocioso diz se não há sessão aberta nem troca de versão em curso.
+func (a *atalhoPilot) ocioso() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cancela == nil && !a.trocando
+}
+
+// pedirTroca espera o Pilot ficar sem sessão, roda f (que prepara o auxiliar
+// de atualização) e, se deu certo, encerra o app para a versão nova assumir.
+// Enquanto f roda, o atalho não abre sessão nova.
+func (a *atalhoPilot) pedirTroca(f func() bool, parar func()) {
+	go func() {
+		for {
+			a.mu.Lock()
+			if a.cancela == nil && !a.trocando {
+				a.trocando = true
+				a.mu.Unlock()
+				break
+			}
+			a.mu.Unlock()
+			time.Sleep(2 * time.Second)
+		}
+		if f() {
+			parar()
+			return
+		}
+		a.mu.Lock()
+		a.trocando = false
+		a.mu.Unlock()
+	}()
+}
+
 // rodarComAtalho escuta o atalho global até Parar; é o modo normal do app.
-func rodarComAtalho(log io.Writer, pref config.Preferencias, versao string) int {
+// Depois que o gancho de teclado está de pé, checa atualizações sozinho.
+func rodarComAtalho(log io.Writer, pref config.Preferencias, versao, readyPath string) int {
 	modo := pref.Modo
 	if modo == "" {
 		modo = "dirige"
 	}
 	a := &atalhoPilot{log: log, modo: modo}
 	t := &plataforma.Teclado{Pressionou: a.Pressionou, Soltou: a.Soltou, OutraTecla: a.OutraTecla}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	t.OnReady = func() {
+		if readyPath != "" {
+			_ = os.WriteFile(readyPath, []byte("ready"), 0o600)
+		} else {
+			// Cópia iniciada pelo auxiliar guarda o backup até a próxima partida normal.
+			atualizacao.LimparBackupsAoIniciar()
+		}
+		go atualizacao.Rodar(ctx, atualizacao.Deps{
+			Versao:     versao,
+			Home:       config.Home(),
+			Log:        log,
+			Ocioso:     a.ocioso,
+			PedirTroca: func(f func() bool) { a.pedirTroca(f, t.Parar) },
+		})
+	}
 	fmt.Fprintf(log, "barroso-pilot %s: dois toques em Ctrl+Alt (esquerdos) abrem e fecham o copiloto (modo %s)\n", versao, modo)
 	if err := t.Rodar(); err != nil {
 		mostrarErro(log, "Não foi possível iniciar o atalho global de teclado", err)
