@@ -126,6 +126,22 @@ func TestMouseParadoSemAcaoNaoPausa(t *testing.T) {
 	}
 }
 
+// Regressão: o primeiro type da sessão comparava o ponteiro com a referência
+// zerada (0,0) e pausava com "você mexeu no mouse" sem o usuário tocar nele.
+func TestDigitarSemCliqueAntesNaoPausa(t *testing.T) {
+	a, h := novoTeste()
+	h.px, h.py = 700, 400
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.laçoMouse(ctx)
+	c := sessao.Chamada{ID: "t", Nome: "act", Args: map[string]any{"action": "type", "text": "oi"}}
+	r := a.agir(ctx, c)
+	time.Sleep(200 * time.Millisecond)
+	if r["ok"] != true || a.pausado {
+		t.Fatalf("type com o ponteiro parado não pode pausar: %v pausado=%v", r, a.pausado)
+	}
+}
+
 func TestDisjuntorCortaCliqueRepetido(t *testing.T) {
 	a, h := novoTeste()
 	for i := 0; i < maxCliquesMesmo; i++ {

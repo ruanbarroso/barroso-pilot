@@ -792,6 +792,16 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 
 	// Executa.
 	antes, _, _ := a.capturar()
+	if verbo == "type" || verbo == "press" || verbo == "open" || verbo == "wait" {
+		// Ação que não move o ponteiro: a referência do árbitro é onde ele
+		// está agora. Sem isso, o primeiro type da sessão comparava com (0,0)
+		// e pausava com "você mexeu no mouse" sem o usuário tocar em nada.
+		a.inj.Lock()
+		if px, py, err := a.c.Host.Ponteiro(); err == nil {
+			a.arb.Esperar(px, py)
+		}
+		a.inj.Unlock()
+	}
 	a.mu.Lock()
 	a.antesAcao = antes
 	a.acaoEm = time.Now()
