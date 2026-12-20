@@ -18,7 +18,7 @@ import (
 )
 
 // HostWindows implementa host.Host no Windows sem cgo: captura com GDI
-// (BitBlt + CAPTUREBLT), entrada com SendInput (cada evento carrega
+// (BitBlt SRCCOPY, sem CAPTUREBLT), entrada com SendInput (cada evento carrega
 // phMarca, então o hook que observa o usuário descarta o que o Pilot
 // injeta), observação do usuário com WH_KEYBOARD_LL/WH_MOUSE_LL e overlay
 // numa janela em camadas (WS_EX_LAYERED|TRANSPARENT|NOACTIVATE) por cima da
@@ -201,7 +201,7 @@ var (
 	procBitBlt     = gdi32.NewProc("BitBlt")
 	procGetCurPos  = user32.NewProc("GetCursorPos")
 	procSetCurPos  = user32.NewProc("SetCursorPos")
-	srcCopyCapture = uintptr(0x00CC0020 | 0x40000000) // SRCCOPY | CAPTUREBLT (inclui janelas em camadas, como o overlay)
+	srcCopyCapture = uintptr(0x00CC0020) // SRCCOPY sem CAPTUREBLT: janelas em camadas (o overlay do Pilot) ficam fora da captura
 )
 
 func (h *HostWindows) Capturar() (*image.RGBA, error) {

@@ -36,10 +36,6 @@ const (
 
 	phLwaColorKey = 0x1
 
-	// WDA_EXCLUDEFROMCAPTURE: a janela aparece para o usuário, mas não nas
-	// capturas de tela (Windows 10 2004+).
-	phWdaExcluirCaptura = 0x11
-
 	phTransparente = 1
 	phRopSrcCopy   = 0x00CC0020
 
@@ -51,7 +47,6 @@ var (
 	procPostMessageW               = user32.NewProc("PostMessageW")
 	procPostQuitMessage            = user32.NewProc("PostQuitMessage")
 	procSetLayeredWindowAttributes = user32.NewProc("SetLayeredWindowAttributes")
-	procSetWindowDisplayAffinity   = user32.NewProc("SetWindowDisplayAffinity")
 	procFillRect                   = user32.NewProc("FillRect")
 	procCreateSolidBrush           = gdi32.NewProc("CreateSolidBrush")
 	procCreatePen                  = gdi32.NewProc("CreatePen")
@@ -220,10 +215,6 @@ func (o *phOverlay) thread(pronto chan<- error) {
 		pronto <- fmt.Errorf("SetLayeredWindowAttributes: %w", win32Error(err))
 		return
 	}
-	// Sem isso o cursor e a barra do Pilot entram na captura e fazem a tela
-	// parecer "mudada" mesmo quando o clique não teve efeito. Em Windows
-	// antigo falha e segue como antes.
-	procSetWindowDisplayAffinity.Call(hwnd, phWdaExcluirCaptura)
 	if err := o.criarSuperficie(hwnd); err != nil {
 		procDestroyWindow.Call(hwnd)
 		o.liberar()
