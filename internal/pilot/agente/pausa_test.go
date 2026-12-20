@@ -125,3 +125,42 @@ func TestMouseParadoSemAcaoNaoPausa(t *testing.T) {
 		t.Fatal("fora de uma ação o mouse do usuário é livre")
 	}
 }
+
+func TestDisjuntorCortaCliqueRepetido(t *testing.T) {
+	a, h := novoTeste()
+	for i := 0; i < maxCliquesMesmo; i++ {
+		if r := a.agir(context.Background(), clicar()); r["ok"] != true {
+			t.Fatalf("clique %d deveria passar: %v", i, r)
+		}
+	}
+	r := a.agir(context.Background(), clicar())
+	if r["ok"] == true || r["bloqueado"] != true {
+		t.Fatalf("4º clique na mesma região deveria ser bloqueado: %v", r)
+	}
+	if h.cliques != maxCliquesMesmo {
+		t.Fatalf("cliques injetados = %d, quer %d", h.cliques, maxCliquesMesmo)
+	}
+	// outra região continua liberada; o usuário falar zera o contador.
+	outra := sessao.Chamada{ID: "2", Nome: "act", Args: map[string]any{"action": "click", "x": 100.0, "y": 100.0}}
+	if r := a.agir(context.Background(), outra); r["ok"] != true {
+		t.Fatalf("outra região deveria passar: %v", r)
+	}
+	a.aoOuvir("tenta de novo")
+	if r := a.agir(context.Background(), clicar()); r["ok"] != true {
+		t.Fatalf("depois de o usuário falar deveria passar: %v", r)
+	}
+}
+
+func TestDisjuntorLimiteDeAcoes(t *testing.T) {
+	a, _ := novoTeste()
+	for i := 0; i < maxAcoesPedido; i++ {
+		c := sessao.Chamada{ID: "x", Nome: "act", Args: map[string]any{"action": "click", "x": float64(i * 20 % 1000), "y": float64(i * 37 % 1000)}}
+		a.cliquesRec = nil
+		if r := a.agir(context.Background(), c); r["ok"] != true {
+			t.Fatalf("ação %d: %v", i, r)
+		}
+	}
+	if r := a.agir(context.Background(), clicar()); r["bloqueado"] != true {
+		t.Fatalf("deveria bloquear no limite: %v", r)
+	}
+}

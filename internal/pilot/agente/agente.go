@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,6 +91,10 @@ type Agente struct {
 	// semSucesso é verdadeiro quando a última ação mutante foi negada, bloqueada
 	// ou falhou e nenhuma ação deu certo depois.
 	semSucesso string
+
+	// Disjuntor: cliques recentes (px) e ações desde a última fala do usuário.
+	cliquesRec  [][2]int
+	acoesPedido int
 
 	// quadroResp é a tela (JPEG) que a ferramenta em curso quer entregar junto
 	// com a resposta. Vai dentro do toolResponse, não como vídeo à parte: os dois
@@ -306,6 +311,7 @@ func (a *Agente) aoOuvir(t string) {
 	a.mu.Lock()
 	a.falouEm = time.Now()
 	a.fala.WriteString(t)
+	a.cliquesRec, a.acoesPedido = nil, 0
 	txt := a.fala.String()
 	if len(txt) > 400 {
 		a.fala.Reset()
@@ -749,6 +755,9 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	if pausado {
 		return map[string]any{"ok": false, "erro": "o usuário assumiu o controle (mouse, teclado ou Esc 2x). Pare e espere ele falar."}
 	}
+	if e := a.disjuntor(acao, c); e != "" {
+		return map[string]any{"ok": false, "bloqueado": true, "erro": e}
+	}
 	texto := str(c.Args, "text")
 	risco := str(c.Args, "risk")
 	if risco == "none" {
@@ -815,6 +824,48 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 		r["mira"] = "a tela anexa mostra uma mira vermelha onde o clique caiu. Confira se a mira está em cima do alvo e se o efeito esperado apareceu; se não, o clique errou: corrija a coordenada."
 	}
 	return r
+}
+
+const (
+	maxAcoesPedido  = 40 // ações seguidas sem o usuário falar
+	maxCliquesMesmo = 3  // cliques já feitos na mesma região antes de bloquear o próximo
+)
+
+// disjuntor corta o laço em que o modelo repete a mesma tentativa sem
+// progresso: devolve o erro a mostrar ao modelo, ou "" se pode agir.
+func (a *Agente) disjuntor(acao string, c sessao.Chamada) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if acao == "wait" {
+		return ""
+	}
+	if a.acoesPedido >= maxAcoesPedido {
+		return "limite de ações sem o usuário falar. Pare, diga ao usuário o que já fez e o que falta, e espere ele responder."
+	}
+	if acao == "click" || acao == "double_click" || acao == "right_click" {
+		x, y := a.px(c.Args, "x", "y")
+		raio := a.w / 40
+		if raio < 20 {
+			raio = 20
+		}
+		perto := 0
+		for _, p := range a.cliquesRec {
+			if dx, dy := p[0]-x, p[1]-y; dx*dx+dy*dy <= raio*raio {
+				perto++
+			}
+		}
+		if perto >= maxCliquesMesmo {
+			return "você já clicou nesta região " + strconv.Itoa(perto) + " vezes sem resolver. Não clique de novo aí: diga ao usuário o que está vendo e o que não conseguiu, ou tente outro caminho (teclado, rolar, outra janela)."
+		}
+		a.cliquesRec = append(a.cliquesRec, [2]int{x, y})
+		if len(a.cliquesRec) > 8 {
+			a.cliquesRec = a.cliquesRec[1:]
+		}
+	} else if acao == "type" || acao == "press" || acao == "open" || acao == "scroll" {
+		a.cliquesRec = nil
+	}
+	a.acoesPedido++
+	return ""
 }
 
 func descrever(acao, oque, texto string) string {
