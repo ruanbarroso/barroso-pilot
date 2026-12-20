@@ -78,3 +78,15 @@ func TestDicionarioIgnoraBrancosEComentarios(t *testing.T) {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
 }
+
+func TestCarregarLeModoDoDisco(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("BARROSO_PILOT_HOME", d)
+	if err := os.WriteFile(filepath.Join(d, "config.json"), []byte(`{"pilot_mode":"guia","dictionary":"x.txt"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := Carregar()
+	if p.Modo != "guia" || p.Dicionario != "x.txt" {
+		t.Fatalf("got %+v", p)
+	}
+}

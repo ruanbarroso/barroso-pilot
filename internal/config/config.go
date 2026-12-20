@@ -98,9 +98,14 @@ func Carregar() Preferencias {
 		return p
 	}
 	var disk Preferencias
-	if json.Unmarshal(b, &disk) == nil && disk.Dicionario != "" {
+	if json.Unmarshal(b, &disk) != nil {
+		return p
+	}
+	if disk.Dicionario != "" {
 		p.Dicionario = disk.Dicionario
 	}
+	p.Modo = disk.Modo
+	p.ModoTrava = disk.ModoTrava
 	return p
 }
 

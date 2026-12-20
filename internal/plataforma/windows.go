@@ -45,6 +45,9 @@ const (
 	vkRControl = 0xA3
 	vkLMenu    = 0xA4
 	vkRMenu    = 0xA5 // AltGr
+	vkLShift   = 0xA0
+	vkRShift   = 0xA1
+	vkSpace    = 0x20
 
 	inputKeyboard    = 1
 	keyeventfKeyUp   = 0x0002
@@ -142,12 +145,19 @@ type Teclado struct {
 	Pressionou func()
 	Soltou     func()
 	OutraTecla func()
+	// OnPilot dispara uma vez por aperto de Ctrl+Shift+Space (sem Alt), o
+	// atalho do copiloto. Independe do atalho Ctrl+Alt do ditado.
+	OnPilot func()
 
 	thread  uint32
 	OnReady func()
 	ctrl    atomic.Bool
 	alt     atomic.Bool
 	ativo   atomic.Bool
+	rctrl   atomic.Bool
+	ralt    atomic.Bool
+	shift   atomic.Bool
+	espaco  atomic.Bool // Space apertado: o auto-repeat não dispara de novo
 
 	// fila tira os callbacks do app de dentro do hook. Um WH_KEYBOARD_LL que
 	// demora a voltar (abrir o microfone, por exemplo) é removido pelo Windows
@@ -245,7 +255,41 @@ func (t *Teclado) tecla(vk uint32, desce, sobe bool) {
 		t.mudou(&t.alt, desce, sobe)
 	case vkRControl, vkRMenu:
 		// AltGr e Ctrl direito: tratar como "outra tecla" para não disparar.
+		b := &t.rctrl
+		if vk == vkRMenu {
+			b = &t.ralt
+		}
 		if desce {
+			b.Store(true)
+			t.emitir(t.OutraTecla)
+		} else if sobe {
+			b.Store(false)
+		}
+	case vkShift, vkLShift, vkRShift:
+		if desce {
+			t.shift.Store(true)
+			if t.ctrl.Load() || t.alt.Load() {
+				t.emitir(t.OutraTecla)
+			}
+		} else if sobe {
+			t.shift.Store(false)
+		}
+	case vkSpace:
+		if sobe {
+			t.espaco.Store(false)
+			return
+		}
+		if !desce {
+			return
+		}
+		// AltGr chega como LCtrl falso + RAlt: não conta como Ctrl.
+		pilot := (t.ctrl.Load() || t.rctrl.Load()) && t.shift.Load() && !t.alt.Load() && !t.ralt.Load()
+		if pilot && !t.espaco.Swap(true) {
+			t.emitir(t.OnPilot)
+		} else {
+			t.espaco.Store(true)
+		}
+		if t.ctrl.Load() || t.alt.Load() {
 			t.emitir(t.OutraTecla)
 		}
 	default:

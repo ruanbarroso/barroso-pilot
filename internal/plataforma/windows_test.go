@@ -112,3 +112,86 @@ func TestTravaDestravaNoHookComNovoPressionamento(t *testing.T) {
 		t.Fatalf("eventos de começo, trava e destrava: %v", eventos)
 	}
 }
+
+func contarPilot(k *Teclado, n *int) { k.OnPilot = func() { *n++ } }
+
+func TestCtrlShiftEspacoDisparaUmaVez(t *testing.T) {
+	var n, outra int
+	k := &Teclado{OutraTecla: func() { outra++ }}
+	contarPilot(k, &n)
+	k.tecla(vkLControl, true, false)
+	k.tecla(vkLShift, true, false)
+	k.tecla(vkSpace, true, false)
+	k.tecla(vkSpace, true, false) // auto-repeat
+	k.tecla(vkSpace, true, false)
+	if n != 1 {
+		t.Fatalf("OnPilot = %d, quer 1", n)
+	}
+	k.tecla(vkSpace, false, true)
+	k.tecla(vkSpace, true, false)
+	if n != 2 {
+		t.Fatalf("novo aperto deve disparar: %d", n)
+	}
+	if outra == 0 {
+		t.Fatal("o ditado precisa saber que outra tecla entrou")
+	}
+}
+
+func TestEspacoSemCtrlOuShiftNaoDispara(t *testing.T) {
+	var n int
+	k := &Teclado{}
+	contarPilot(k, &n)
+	k.tecla(vkSpace, true, false)
+	k.tecla(vkSpace, false, true)
+	k.tecla(vkLControl, true, false)
+	k.tecla(vkSpace, true, false) // Ctrl+Space
+	k.tecla(vkSpace, false, true)
+	k.tecla(vkLControl, false, true)
+	k.tecla(vkLShift, true, false)
+	k.tecla(vkSpace, true, false) // Shift+Space
+	if n != 0 {
+		t.Fatalf("OnPilot = %d, quer 0", n)
+	}
+}
+
+func TestCtrlShiftAltEspacoEAltGrNaoDisparam(t *testing.T) {
+	var n int
+	k := &Teclado{}
+	contarPilot(k, &n)
+	k.tecla(vkLControl, true, false)
+	k.tecla(vkLShift, true, false)
+	k.tecla(vkLMenu, true, false)
+	k.tecla(vkSpace, true, false)
+	k.tecla(vkSpace, false, true)
+	k.tecla(vkLMenu, false, true)
+	k.tecla(vkRMenu, true, false) // AltGr + LCtrl falso
+	k.tecla(vkSpace, true, false)
+	if n != 0 {
+		t.Fatalf("OnPilot = %d, quer 0", n)
+	}
+}
+
+func TestShiftSoltoDesarmaOAtalho(t *testing.T) {
+	var n int
+	k := &Teclado{}
+	contarPilot(k, &n)
+	k.tecla(vkLControl, true, false)
+	k.tecla(vkRShift, true, false)
+	k.tecla(vkRShift, false, true)
+	k.tecla(vkSpace, true, false)
+	if n != 0 {
+		t.Fatalf("OnPilot = %d, quer 0", n)
+	}
+}
+
+func TestCtrlAltDoDitadoContinuaIntacto(t *testing.T) {
+	var press, solt, n int
+	k := &Teclado{Pressionou: func() { press++ }, Soltou: func() { solt++ }}
+	contarPilot(k, &n)
+	k.tecla(vkLControl, true, false)
+	k.tecla(vkLMenu, true, false)
+	k.tecla(vkLMenu, false, true)
+	if press != 1 || solt != 1 || n != 0 {
+		t.Fatalf("press=%d solt=%d pilot=%d", press, solt, n)
+	}
+}
