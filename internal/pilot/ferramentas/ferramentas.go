@@ -53,7 +53,7 @@ func Declaracoes() []map[string]any {
 				"dy":     num("scroll: roda vertical em cliques (positivo = para baixo; 3 a 5 = pouco, 15 = uma página)"),
 				"text":   txt("type: texto a digitar. press: combinação como ctrl+a, Return, alt+Tab. open: app, arquivo ou URL. wait: milissegundos"),
 				"risk":   enum("marque se esta ação envia, paga, apaga ou instala algo e é difícil de desfazer; senão none", "none", "enviar", "pagar", "apagar", "instalar", "outro"),
-				"what":   txt("em poucas palavras, o que o alvo é (ex.: botão Enviar); aparece na confirmação"),
+				"what":   txt("OBRIGATÓRIO em click: descreva o alvo de forma que se ache sozinho na tela, com posição relativa (ex.: segundo card da coluna Pendente; botão Enviar no rodapé do formulário). O Pilot usa isso para localizar o ponto exato; aparece na confirmação"),
 			}),
 		},
 		{

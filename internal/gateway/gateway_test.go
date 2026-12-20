@@ -96,3 +96,19 @@ func TestLiveTokenFallsBackToBodyModelWithoutHeader(t *testing.T) {
 		t.Fatalf("served fallback %q", got.Servido)
 	}
 }
+
+func TestParsePonto(t *testing.T) {
+	p, ok, err := ParsePonto("```json\n{\"encontrado\":true,\"point\":[378,415],\"label\":\"x\"}\n```")
+	if err != nil || !ok || p.Y != 378 || p.X != 415 {
+		t.Fatalf("%v %v %v", p, ok, err)
+	}
+	if _, ok, err := ParsePonto(`{"encontrado":false}`); ok || err != nil {
+		t.Fatalf("não encontrado: ok=%v err=%v", ok, err)
+	}
+	if _, _, err := ParsePonto(`{"point":[1200,5]}`); err == nil {
+		t.Fatal("fora da grade deve dar erro")
+	}
+	if _, _, err := ParsePonto("sem json"); err == nil {
+		t.Fatal("sem json deve dar erro")
+	}
+}

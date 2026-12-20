@@ -14,6 +14,7 @@ import (
 	"github.com/ruanbarroso/barroso-pilot/internal/agentecfg"
 	"github.com/ruanbarroso/barroso-pilot/internal/app"
 	"github.com/ruanbarroso/barroso-pilot/internal/config"
+	"github.com/ruanbarroso/barroso-pilot/internal/gateway"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/agente"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ferramentas"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
@@ -58,8 +59,17 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 		mic = &app.MicArquivo{PCM: pcm, Bloco: plataforma.BlocoBytes}
 	}
 	var conn *sessao.Sessao
+	var localizar func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error)
+	if dest.Provider != config.ProviderGoogle {
+		gw := gateway.Novo(dest.BaseURL, dest.APIKey)
+		localizar = func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error) {
+			p, ok, err := gw.Apontar(ctx, gateway.ModeloApontar, jpg, alvo, contexto)
+			return p.X, p.Y, ok, err
+		}
+	}
 	ag := agente.Novo(agente.Config{
-		Host: h, Mic: mic, Modo: politica.ModoDe(modo), Log: io.MultiWriter(log, os.Stderr),
+		Localizar: localizar,
+		Host:      h, Mic: mic, Modo: politica.ModoDe(modo), Log: io.MultiWriter(log, os.Stderr),
 		Abrir: func(ctx context.Context, ev sessao.Eventos, handle string) (agente.Conn, error) {
 			c := sc
 			c.Handle = handle

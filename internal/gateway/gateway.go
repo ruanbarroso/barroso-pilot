@@ -14,6 +14,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -366,4 +367,85 @@ func (c *Cliente) Chat(ctx context.Context, model, system, user string) (string,
 		return "", errors.New("resposta sem choices")
 	}
 	return j.Choices[0].Message.Content, nil
+}
+
+// ModeloApontar é o modelo que localiza um elemento numa captura de tela.
+// Medido em tela sintética de board denso (2026-12-20): barroso-image-see e
+// gemini-robotics-er-2-preview acertaram 4/4; o modelo da Live errava.
+const ModeloApontar = "barroso-image-see"
+
+// Ponto é uma posição na grade 0-1000 (origem no canto superior esquerdo).
+type Ponto struct{ X, Y float64 }
+
+var reJSONObj = regexp.MustCompile(`(?s)\{.*\}`)
+
+// Apontar pede a um modelo de visão a posição do centro do elemento `alvo`
+// na imagem. ok=false (sem erro) quando o modelo diz que o alvo não está na
+// tela. `contexto` é a fala recente do usuário, para desambiguar.
+func (c *Cliente) Apontar(ctx context.Context, model string, jpeg []byte, alvo, contexto string) (p Ponto, ok bool, err error) {
+	prompt := "Você localiza elementos em capturas de tela. Aponte o CENTRO do elemento que deve ser clicado: " + alvo + "."
+	if contexto != "" {
+		prompt += "\nO usuário disse (a transcrição pode ter erros): " + contexto
+	}
+	prompt += "\nPrimeiro identifique a coluna/região certa e conte os itens com cuidado. Responda SOMENTE um JSON: " +
+		`{"encontrado":true,"point":[y,x],"label":"texto do elemento"}` +
+		" com y e x normalizados de 0 a 1000 (y vertical, x horizontal, origem no canto superior esquerdo). " +
+		`Se o elemento não estiver visível, responda {"encontrado":false}.`
+	resp, err := c.post(ctx, "/chat/completions", map[string]any{
+		"model": model,
+		"messages": []map[string]any{{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "text", "text": prompt},
+				{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)}},
+			},
+		}},
+		"temperature": 0,
+		"max_tokens":  1500,
+		"stream":      false,
+	})
+	if err != nil {
+		return Ponto{}, false, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return Ponto{}, false, resumoErro(resp.StatusCode, b)
+	}
+	var j struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(b, &j); err != nil {
+		return Ponto{}, false, err
+	}
+	if len(j.Choices) == 0 {
+		return Ponto{}, false, errors.New("resposta sem choices")
+	}
+	return ParsePonto(j.Choices[0].Message.Content)
+}
+
+// ParsePonto extrai o ponto da resposta do modelo de visão.
+func ParsePonto(txt string) (Ponto, bool, error) {
+	obj := reJSONObj.FindString(txt)
+	if obj == "" {
+		return Ponto{}, false, fmt.Errorf("resposta sem JSON: %.80q", txt)
+	}
+	var r struct {
+		Encontrado *bool     `json:"encontrado"`
+		Point      []float64 `json:"point"`
+	}
+	if err := json.Unmarshal([]byte(obj), &r); err != nil {
+		return Ponto{}, false, fmt.Errorf("JSON inválido: %w", err)
+	}
+	if r.Encontrado != nil && !*r.Encontrado {
+		return Ponto{}, false, nil
+	}
+	if len(r.Point) != 2 || r.Point[0] < 0 || r.Point[0] > 1000 || r.Point[1] < 0 || r.Point[1] > 1000 {
+		return Ponto{}, false, errors.New("ponto ausente ou fora da grade")
+	}
+	return Ponto{X: r.Point[1], Y: r.Point[0]}, true, nil
 }

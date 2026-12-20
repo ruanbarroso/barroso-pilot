@@ -51,6 +51,10 @@ type Config struct {
 	MaxLado int
 	// EsperaConfirmacao é o tempo para o usuário responder (padrão 20 s).
 	EsperaConfirmacao time.Duration
+	// Localizar acha o centro de `alvo` na captura (JPEG) e devolve a posição
+	// na grade 0-1000. ok=false: o alvo não está na tela. nil = usa só a
+	// coordenada que o modelo da Live mandou (que errava cards vizinhos).
+	Localizar func(ctx context.Context, jpg []byte, alvo, contexto string) (x, y float64, ok bool, err error)
 }
 
 // Agente é uma sessão de copiloto.
@@ -765,6 +769,9 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	}
 	x, y := a.px(c.Args, "x", "y")
 	x2, y2 := a.px(c.Args, "x2", "y2")
+	if e := a.refinarAlvo(ctx, acao, c.Args, &x, &y); e != "" {
+		return map[string]any{"ok": false, "erro": e}
+	}
 	v := politica.Avaliar(a.c.Modo, politica.Acao{Verbo: verbo, Texto: texto, Risco: risco})
 	desc := descrever(acao, str(c.Args, "what"), texto)
 	switch v.Nivel {
@@ -834,6 +841,48 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 		r["mira"] = "a tela anexa mostra uma mira vermelha onde o clique caiu. Confira se a mira está em cima do alvo e se o efeito esperado apareceu; se não, o clique errou: corrija a coordenada."
 	}
 	return r
+}
+
+// refinarAlvo troca a coordenada do modelo da Live pela de um localizador
+// dedicado quando a ação é um clique com alvo descrito (`what`). Devolve um
+// erro para o modelo se o localizador diz que o alvo não está na tela; se o
+// localizador falha ou não existe, mantém a coordenada original.
+func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]any, x, y *int) string {
+	if a.c.Localizar == nil {
+		return ""
+	}
+	if acao != "click" && acao != "double_click" && acao != "right_click" && acao != "move" {
+		return ""
+	}
+	alvo := strings.TrimSpace(str(args, "what"))
+	if alvo == "" {
+		return ""
+	}
+	_, jpg, err := a.capturar()
+	if err != nil {
+		return ""
+	}
+	a.mu.Lock()
+	fala := a.fala.String()
+	a.mu.Unlock()
+	if len(fala) > 200 {
+		fala = fala[len(fala)-200:]
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	gx, gy, ok, err := a.c.Localizar(cctx, jpg, alvo, strings.TrimSpace(fala))
+	if err != nil {
+		a.logf("localizar %q: %v (mantém a coordenada do modelo)", alvo, err)
+		return ""
+	}
+	if !ok {
+		a.logf("localizar %q: alvo não está na tela", alvo)
+		return "o alvo \"" + alvo + "\" não está visível na tela. Não clique às cegas: diga ao usuário que não achou ou role/navegue até ele."
+	}
+	nx, ny := ferramentas.Pixel(gx, a.w), ferramentas.Pixel(gy, a.h)
+	a.logf("localizar %q: modelo (%d,%d) -> localizador (%d,%d)", alvo, *x, *y, nx, ny)
+	*x, *y = nx, ny
+	return ""
 }
 
 const (
