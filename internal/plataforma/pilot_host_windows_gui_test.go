@@ -232,8 +232,10 @@ func TestHostWindowsGUI(t *testing.T) {
 		cursor, marca := cont(0x9E, 0xFF, 0x00), cont(0xFF, 0x2D, 0x55)
 		barra := cont(0x7C, 0x5C, 0xFF)
 		t.Logf("pixels do cursor=%d marca=%d barra(Agindo)=%d", cursor, marca, barra)
-		if cursor < 100 || marca < 100 || barra < 100 {
-			t.Errorf("overlay não apareceu na captura")
+		// O overlay é excluído da captura (WDA_EXCLUDEFROMCAPTURE): se
+		// aparecer aqui, o "tela_mudou" do agente volta a dar falso positivo.
+		if cursor >= 100 || marca >= 100 || barra >= 100 {
+			t.Errorf("overlay entrou na captura")
 		}
 		// O overlay não pode ter tomado o mouse nem o foco.
 		if topo := phJanelaEm(cx, cy); topo != gui.hwnd {
