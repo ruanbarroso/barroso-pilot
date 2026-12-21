@@ -1321,6 +1321,9 @@ func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]a
 	if b := a.especulado(mini, alvo); b != nil {
 		select {
 		case <-b.pronto:
+		case <-time.After(esperaLocalizador):
+			a.logf("localizador especulativo de %q passou de %v: mantém a coordenada do modelo", alvo, esperaLocalizador)
+			return ""
 		case <-ctx.Done():
 			return ""
 		}
@@ -1348,7 +1351,7 @@ func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]a
 	if len(fala) > 200 {
 		fala = fala[len(fala)-200:]
 	}
-	cctx, cancel := context.WithTimeout(ctx, buscaTimeout)
+	cctx, cancel := context.WithTimeout(ctx, esperaLocalizador)
 	defer cancel()
 	t0 := time.Now()
 	type achou struct {

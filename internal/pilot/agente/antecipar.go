@@ -558,6 +558,14 @@ type busca struct {
 
 const buscaTimeout = 15 * time.Second
 
+// esperaLocalizador é quanto o clique espera pelo localizador antes de usar a
+// coordenada que o próprio modelo da Live deu. Medido em 2026-12-21 com um
+// quadro real (13 alvos): o modelo da Live (barroso-live) responde em 0,6 s
+// com mediana de erro de 4 na grade 0-1000, e o localizador levou 4,5 a 10 s
+// (gemini-3.1-flash-lite sob 503). O quadro com a mira que volta na resposta
+// deixa o modelo corrigir se errar.
+const esperaLocalizador = 2 * time.Second
+
 // especular começa a procurar o alvo do PRÓXIMO passo (parâmetro next de act)
 // na tela que acabou de assentar, em paralelo ao raciocínio do modelo ao vivo
 // (medido: 1,0 a 1,7 s entre a resposta de uma ação e o pedido da seguinte, o
