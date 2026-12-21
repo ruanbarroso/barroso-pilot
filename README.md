@@ -87,7 +87,7 @@ Desenhos: círculo, seta e sublinhado em traço de mão ciano, e um tique verde 
 
 - Linux em sessão X11: ouvir, ver a tela, apontar, clicar, digitar, rolar, overlay e barra de estado. Provado em Xvfb com um app de teste (pedido falado, clique real, confirmação falada, modo guia, digitação).
 - Windows: o host (captura, mouse, teclado, overlay, observação do usuário) existe e passou em teste automático no Windows 11, só contra uma janela de teste. A sessão completa com o gateway ainda não foi provada.
-- macOS: o host está escrito e compila, mas ainda não rodou num Mac (tela bloqueada na hora do teste; exige permissões de Gravação de Tela, Acessibilidade e Monitoramento de Entrada). Não provado.
+- macOS (Mac mini, macOS 27, Apple Silicon): instala (`--install`), as permissões de Gravação de Tela, Acessibilidade e Monitoramento de Entrada são liberadas pelos diálogos do próprio macOS, o atalho global sobe e a sessão em modo guia abre, conecta ao gateway e grava quadros e eventos. Corrigidos nessa validação: alerta de erro fora da thread principal derrubava o processo, e `kCFAllocatorDefault` é NULL no macOS novo. Não provado: voz de ponta a ponta, porque esse Mac mini não tem dispositivo de entrada de áudio (`AudioQueueStart` falha com OSStatus -66680); falta também testar com microfone, overlay e cliques reais.
 - Wayland: não suportado.
 - Esc 2x e pausa por mouse estão cobertos por testes automáticos com um host simulado. Não foram provados com mouse e teclado físicos.
 

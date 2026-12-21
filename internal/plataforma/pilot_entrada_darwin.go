@@ -105,7 +105,9 @@ func (e *entradaMac) laco() {
 	defer entradas.Delete(e.id)
 
 	modoPadraoOnce.Do(func() { modoPadrao, _ = darwinGlobalPointer(coreFoundationPath, "kCFRunLoopDefaultMode") })
-	if modoPadrao == 0 || cfAllocatorDefaultForTeclado() == 0 || cfRunLoopCommonModesForTeclado() == 0 {
+	// kCFAllocatorDefault vale NULL no macOS recente (NULL já significa o alocador
+	// padrão no CoreFoundation), então só os modos do run loop precisam existir.
+	if modoPadrao == 0 || cfRunLoopCommonModesForTeclado() == 0 {
 		e.pronto <- errors.New("constantes do CoreFoundation indisponíveis")
 		return
 	}
