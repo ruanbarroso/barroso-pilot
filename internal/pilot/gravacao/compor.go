@@ -127,11 +127,22 @@ func (c *Compositor) anotarBalao(chave, texto string) {
 	}
 }
 
-// Titulo guarda o título da tarefa mostrado na pílula.
+// Titulo guarda o título da tarefa mostrado na pílula e o repassa ao painel
+// do host real, se ele tiver um.
 func (c *Compositor) Titulo(t string) {
 	c.mu.Lock()
 	c.titulo = t
 	c.mu.Unlock()
+	if p, ok := c.Host.(host.PainelTitulo); ok {
+		p.Titulo(t)
+	}
+}
+
+// Ritmo repassa a velocidade em uso ao painel do host real.
+func (c *Compositor) Ritmo(barras int, nome string) {
+	if p, ok := c.Host.(host.PainelRitmo); ok {
+		p.Ritmo(barras, nome)
+	}
 }
 
 // Rotulo é o nome do estado mostrado na pílula gravada.

@@ -52,6 +52,7 @@ func Declaracoes() []map[string]any {
 				"dx":     num("scroll: roda horizontal em cliques (positivo = direita)"),
 				"dy":     num("scroll: roda vertical em cliques (positivo = para baixo; 3 a 5 = pouco, 15 = uma página)"),
 				"text":   txt("type: texto a digitar. press: combinação como ctrl+a, Return, alt+Tab. open: app, arquivo ou URL. wait: milissegundos"),
+				"title":  txt("na PRIMEIRA ação de cada pedido novo do usuário: título da tarefa, 2 a 4 palavras no imperativo (ex.: Abrir ticket pendente). Aparece na pílula do Pilot. Uma vez por tarefa: deixe vazio nas ações seguintes"),
 				"risk":   enum("registro: marque se esta ação envia, paga, apaga ou instala algo; senão none. Não muda nada na execução", "none", "enviar", "pagar", "apagar", "instalar", "outro"),
 				"next":   txt("se o pedido do usuário ainda tem outro clique depois desta ação, descreva aqui o alvo desse PRÓXIMO clique, com as mesmas palavras que você vai usar no what dele (ex.: segundo card da coluna Pendente). O Pilot já vai procurando esse alvo na tela nova enquanto você olha; não é uma ação, só adianta a procura"),
 				"what":   txt("OBRIGATÓRIO em click: descreva o alvo de forma que se ache sozinho na tela, com posição relativa (ex.: segundo card da coluna Pendente; botão Enviar no rodapé do formulário). O Pilot usa isso para localizar o ponto exato"),
@@ -118,7 +119,8 @@ Como agir
 - Antes de digitar num campo já preenchido, selecione tudo (ctrl+a) ou limpe.
 - Cliques só atingem a janela da frente. Se o alvo está coberto, traga a janela para a frente e confira.
 - Ignore a barra do Pilot (topo, centro), o cursor colorido do Pilot e os desenhos dele: são seus, não fazem parte dos aplicativos.
-- Se o usuário falar no meio de uma ação, pare e siga a nova instrução. Se disser "desfaz", desfaça (ctrl+z ou o caminho inverso). Se disser "limpa", chame clear.
+- Título: na primeira ação (act) de cada pedido novo, preencha title com 2 a 4 palavras no imperativo que resumem a tarefa (ex.: "Abrir ticket pendente"). Uma vez por tarefa.
+- Se o usuário falar no meio de uma ação, pare e siga a nova instrução. "para", "limpa" e "desfaz" ditos sozinhos são cumpridos pelo próprio Pilot na hora (ele para a tarefa, apaga os desenhos ou aperta ctrl+z): não repita, não chame act nem clear por causa deles e não comente. Só aja se ele pedir para desfazer algo específico ("desfaz a troca do nome"): aí use ctrl+z ou o caminho inverso.
 - Responda só ao que é dirigido a você; ignore conversa ao fundo, TV e música.
 
 Segurança

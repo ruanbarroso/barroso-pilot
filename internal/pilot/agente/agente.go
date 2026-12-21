@@ -82,6 +82,9 @@ type Config struct {
 	// Velocidade é o quanto o Pilot espera antes de clicar pelo que ouviu no
 	// meio da fala (padrão Equilibrada; Deliberada nunca antecipa o clique).
 	Velocidade Velocidade
+	// AoMudarVelocidade é chamado quando o usuário troca a velocidade pelo
+	// painel ou pela voz, para a escolha ser guardada. Pode ser nil.
+	AoMudarVelocidade func(v Velocidade)
 }
 
 // Agente é uma sessão de copiloto.
@@ -160,6 +163,20 @@ type Agente struct {
 	// comando já valeu pelo texto parcial.
 	cmdBuf string
 	cmdSeq int
+	// Ordens locais ("para", "limpa", "desfaz"; comandos.go): cmdGer muda a
+	// cada texto novo, cmdLocalSeq marca a fala em que uma ordem já valeu,
+	// ouviBuf é a fala em curso como a sessão ao vivo a transcreveu.
+	cmdGer        int
+	cmdLocalSeq   int
+	ouviBuf       string
+	ouviEm        time.Time
+	paradoVozEm   time.Time
+	desfezEm      time.Time
+	desfezAvisado bool
+	// titulo é o título da tarefa em curso mostrado na pílula.
+	titulo string
+	// fechar encerra a Run (botão de onda sonora do painel).
+	fechar context.CancelFunc
 }
 
 // RetomaApos é quanto tempo o usuário precisa ficar parado para uma pausa
@@ -206,6 +223,7 @@ func (a *Agente) Run(ctx context.Context) error {
 	defer cancel()
 	a.mu.Lock()
 	a.raiz = ctx
+	a.fechar = cancel
 	a.mu.Unlock()
 	if err := a.abrir(ctx); err != nil {
 		return err
@@ -218,6 +236,7 @@ func (a *Agente) Run(ctx context.Context) error {
 		a.connMu.RUnlock()
 	}()
 	a.ouvindo()
+	a.mostrarRitmo()
 	if a.c.Mic != nil {
 		if err := a.c.Mic.Iniciar(a.blocoAudio); err != nil {
 			return fmt.Errorf("microfone: %w", err)
@@ -235,10 +254,21 @@ func (a *Agente) Run(ctx context.Context) error {
 	go a.vigiar(ctx, cancel)
 	<-ctx.Done()
 	a.wg.Wait()
+	a.limparTitulo()
 	a.c.Host.Limpar()
 	a.c.Host.Cursor(0, 0, false)
 	a.c.Host.Barra(host.Ocioso, "")
 	return nil
+}
+
+// Encerrar fecha a sessão: a Run devolve nil.
+func (a *Agente) Encerrar() {
+	a.mu.Lock()
+	f := a.fechar
+	a.mu.Unlock()
+	if f != nil {
+		f()
+	}
 }
 
 // aviso mostra um texto ao usuário: com painel, o rótulo fica curto
@@ -430,6 +460,7 @@ func (a *Agente) blocoAudio(pcm []byte) {
 		}
 		if r.Fechou {
 			a.falaFim()
+			a.comandoLocalFim()
 			ov.Fim()
 		}
 	}
@@ -465,9 +496,15 @@ func (a *Agente) aoOuvir(t string) {
 		a.fala.Reset()
 	}
 	conf, desde := a.conf, a.confDesde
-	retomou := a.pausado
-	a.pausado, a.pausaSuave = false, false
 	a.mu.Unlock()
+	// "para" dito sozinho pausa; essa mesma fala não pode retomar a pausa.
+	retomou := false
+	if !a.comandoLocalOuvi(t) {
+		a.mu.Lock()
+		retomou = a.pausado
+		a.pausado, a.pausaSuave = false, false
+		a.mu.Unlock()
+	}
 	if retomou {
 		a.marco("retomou", map[string]any{"por": "fala"})
 		a.ouvindo()
@@ -715,6 +752,7 @@ func (a *Agente) pausar(motivo string, duro bool) {
 	}
 	if limpar {
 		a.c.Host.Limpar()
+		a.limparTitulo()
 	}
 	a.c.Host.Cursor(0, 0, false)
 	if duro {
@@ -796,7 +834,14 @@ func (a *Agente) laçoControles(ctx context.Context) {
 func (a *Agente) tratarControle(ctx context.Context, c host.Controle) {
 	switch c.Tipo {
 	case host.Parar:
+		a.marco("stop", map[string]any{"origem": "painel"})
 		a.parar("Stop")
+	case host.Encerrar:
+		a.logf("sessão encerrada pelo painel")
+		a.marco("encerrou", map[string]any{"origem": "painel"})
+		a.Encerrar()
+	case host.Velocidade:
+		a.trocarVelocidade(proximaVelocidade(a.Velocidade()), "painel")
 	case host.Silenciar:
 		a.mudo.Store(c.Ligado)
 		a.pn.Silenciado(c.Ligado)
@@ -974,6 +1019,7 @@ func (a *Agente) executar(ctx context.Context, c sessao.Chamada) map[string]any 
 		a.agindoAte = time.Time{}
 		a.mu.Unlock()
 		a.c.Host.Cursor(0, 0, false)
+		a.limparTitulo()
 		a.mostrarResposta(est, t)
 		return map[string]any{"ok": true}
 	}
@@ -1086,6 +1132,12 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	a.mu.Unlock()
 	if pausado {
 		return map[string]any{"ok": false, "erro": "o usuário assumiu o controle (mouse, teclado ou Esc 2x). Pare e espere ele falar."}
+	}
+	// Título da tarefa, escrito pelo modelo na primeira ação do pedido.
+	a.definirTitulo(str(c.Args, "title"), false)
+	if acao == "press" && a.jaDesfez(str(c.Args, "text")) {
+		a.logf("press %q: o Pilot já desfez pela ordem de voz", str(c.Args, "text"))
+		return map[string]any{"ok": true, "ja_feito": true, "nota": "o Pilot já apertou o atalho de desfazer quando o usuário disse \"desfaz\". Não aperte de novo; olhe a tela."}
 	}
 	if acao == "click" || acao == "double_click" || acao == "right_click" {
 		// O Pilot já deu este clique enquanto o usuário falava?

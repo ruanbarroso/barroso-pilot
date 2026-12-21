@@ -75,6 +75,7 @@ func (a *Agente) Velocidade() Velocidade { return Velocidade(a.vel.Load()) }
 func (a *Agente) DefinirVelocidade(v Velocidade) {
 	a.vel.Store(int32(v))
 	a.marco("velocidade", map[string]any{"velocidade": NomeVelocidade(v)})
+	a.mostrarRitmo()
 }
 
 const (
@@ -269,6 +270,8 @@ func (a *Agente) dispararClique(raiz context.Context, g int) time.Duration {
 		a.cancelAcao = nil
 		a.mu.Unlock()
 	}()
+	// Título provisório: o do modelo ao vivo só chega depois do fim da fala.
+	a.definirTitulo("Clicar em "+strings.Join(primeiras(strings.Fields(e.Rotulo), 2), " "), true)
 	a.c.Host.Barra(host.Agindo, "clicar em "+e.Rotulo)
 	if err := a.injetar(ctx, "click", "click", x, y, 0, 0, map[string]any{"_origem": "ouvido"}, ""); err != nil {
 		a.logf("clique antecipado em %q: %v", e.Rotulo, err)
@@ -441,4 +444,12 @@ func (a *Agente) jaFeito(c sessao.Chamada) map[string]any {
 		"ok": true, "ja_feito": true,
 		"nota": "já feito enquanto o usuário falava. O Pilot já clicou, nesta ordem, em: " + strings.Join(todos, ", ") + ". Não repita nenhum desses cliques nem volte atrás. A tela anexa é a atual, já depois deles: faça só o passo do pedido que ainda falta; se não falta nenhum, chame done.",
 	}
+}
+
+// primeiras devolve no máximo n itens do começo de ps.
+func primeiras(ps []string, n int) []string {
+	if len(ps) > n {
+		return ps[:n]
+	}
+	return ps
 }

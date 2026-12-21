@@ -133,10 +133,15 @@ func (a *Agente) falaNova() {
 	// O modelo ao vivo está no meio de uma tarefa: esta fala é com ele
 	// (correção, "para", pedido novo), e o clique antecipado não se mete.
 	an.falando, an.falaIni = true, time.Now()
-	if a.ocupa.Load() || len(a.fila) > 0 || (!an.liveEm.IsZero() && time.Since(an.liveEm) < liveAtivo) {
+	ocupado := a.ocupa.Load() || len(a.fila) > 0 || (!an.liveEm.IsZero() && time.Since(an.liveEm) < liveAtivo)
+	if ocupado {
 		an.cedeuSeq = an.seq
 	}
 	a.mu.Unlock()
+	if !ocupado {
+		// Pedido novo com o Pilot parado: o título da tarefa anterior sai.
+		a.limparTitulo()
+	}
 }
 
 // AoParcial recebe o texto da fala em curso (o texto inteiro até agora, que

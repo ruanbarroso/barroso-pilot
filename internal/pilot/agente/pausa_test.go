@@ -21,6 +21,17 @@ type hostFalso struct {
 	ev      chan host.Evento
 	curs    []cursorVisto
 	clks    [][2]int // onde cada clique caiu
+	teclas  []string // combinações apertadas
+	limpou  int      // chamadas a Limpar
+	titulos []string // chamadas a Titulo (host.PainelTitulo)
+	ritmos  []int    // chamadas a Ritmo (host.PainelRitmo)
+}
+
+func (h *hostFalso) Titulo(t string) { h.mu.Lock(); h.titulos = append(h.titulos, t); h.mu.Unlock() }
+func (h *hostFalso) Ritmo(b int, _ string) {
+	h.mu.Lock()
+	h.ritmos = append(h.ritmos, b)
+	h.mu.Unlock()
 }
 
 // cursorVisto é uma chamada a Cursor: onde o cursor do Pilot foi mandado.
@@ -50,15 +61,20 @@ func (h *hostFalso) Clicar(x, y int, b host.Botao, n int) error {
 func (h *hostFalso) Arrastar(a, b, c, d int) error { return nil }
 func (h *hostFalso) Rolar(x, y, dx, dy int) error  { return nil }
 func (h *hostFalso) Digitar(string) error          { return nil }
-func (h *hostFalso) Teclas(string) error           { return nil }
-func (h *hostFalso) Abrir(string) error            { return nil }
+func (h *hostFalso) Teclas(t string) error {
+	h.mu.Lock()
+	h.teclas = append(h.teclas, t)
+	h.mu.Unlock()
+	return nil
+}
+func (h *hostFalso) Abrir(string) error { return nil }
 func (h *hostFalso) Cursor(x, y int, vis bool) {
 	h.mu.Lock()
 	h.curs = append(h.curs, cursorVisto{x, y, vis, time.Now()})
 	h.mu.Unlock()
 }
 func (h *hostFalso) Marcar(host.Marca)             {}
-func (h *hostFalso) Limpar()                       {}
+func (h *hostFalso) Limpar()                       { h.mu.Lock(); h.limpou++; h.mu.Unlock() }
 func (h *hostFalso) Barra(e host.Estado, _ string) { h.mu.Lock(); h.barra = e; h.mu.Unlock() }
 func (h *hostFalso) Eventos() <-chan host.Evento   { return h.ev }
 func (h *hostFalso) Fechar()                       {}

@@ -96,6 +96,11 @@ const (
 	Silenciar
 	// Gravar liga (Ligado) ou desliga a gravação local da sessão.
 	Gravar
+	// Encerrar fecha a sessão de voz (o botão de onda sonora do painel).
+	Encerrar
+	// Velocidade passa para a velocidade seguinte (Equilibrado, Rápido,
+	// Deliberado).
+	Velocidade
 )
 
 // Controle é um pedido vindo do painel.
@@ -117,6 +122,18 @@ type Painel interface {
 	Balao(chave, texto string)
 	// Silenciado reflete no painel se o microfone está mudo.
 	Silenciado(mudo bool)
+}
+
+// PainelTitulo é opcional no host: mostra na pílula o título da tarefa em
+// curso, ao lado de "Ouvindo" ou "Trabalhando". Vazio tira o título.
+type PainelTitulo interface {
+	Titulo(t string)
+}
+
+// PainelRitmo é opcional no host: mostra a velocidade em uso. barras vai de 1
+// (Deliberado) a 3 (Rápido).
+type PainelRitmo interface {
+	Ritmo(barras int, nome string)
 }
 
 // TipoEvento de entrada do usuário.
