@@ -53,7 +53,9 @@ const (
 	phBtMin     = 4
 	phBtOrbe    = 5
 	phBtGravar  = 6
-	phBtTotal   = 7
+	phBtOnda    = 7 // onda sonora: encerra a sessão de voz
+	phBtRitmo   = 8 // velocidade: Deliberado, Equilibrado, Rápido
+	phBtTotal   = 9
 
 	phMaxTexto = 400 // runas no campo de texto
 )
@@ -119,8 +121,10 @@ type phPainel struct {
 	estado  host.Estado
 	texto   string
 	mudo    bool
-	grava   bool // a sessão está sendo gravada (ponto vermelho aceso)
-	gravTem bool // há gravador: o botão de gravação aparece
+	grava   bool   // a sessão está sendo gravada (ponto vermelho aceso)
+	gravTem bool   // há gravador: o botão de gravação aparece
+	titulo  string // título da tarefa em curso ("" = sem título)
+	ritmo   int    // barras da velocidade: 1 a 3; 0 = o botão não aparece
 	mini    bool
 	entrada bool
 	buf     []rune
@@ -311,6 +315,23 @@ func (p *phPainel) Gravando(ligado bool) {
 	p.acordar()
 }
 
+// Titulo põe (ou tira, com "") o título da tarefa ao lado do estado.
+func (p *phPainel) Titulo(t string) {
+	p.mu.Lock()
+	p.titulo = strings.TrimSpace(t)
+	p.mu.Unlock()
+	p.acordar()
+}
+
+// Ritmo mostra a velocidade em uso: 1 (Deliberado), 2 (Equilibrado) ou 3
+// (Rápido) barras. A primeira chamada faz o botão aparecer.
+func (p *phPainel) Ritmo(barras int) {
+	p.mu.Lock()
+	p.ritmo = min(max(barras, 1), 3)
+	p.mu.Unlock()
+	p.acordar()
+}
+
 func (p *phPainel) enviar(c host.Controle) {
 	select {
 	case p.ctl <- c:
@@ -327,29 +348,6 @@ func (p *phPainel) Posicao() (phRect, int, bool) {
 }
 
 // ------------------------------------------------------------- layout
-
-func phTrabalhando(e host.Estado) bool {
-	return e == host.Pensando || e == host.Verificando || e == host.Agindo || e == host.Confirmar
-}
-
-func phRotuloEstado(e host.Estado, t string) string {
-	if t = strings.TrimSpace(t); t != "" {
-		return t
-	}
-	switch e {
-	case host.Ouvindo:
-		return "Ouvindo"
-	case host.Pensando, host.Verificando, host.Agindo:
-		return "Trabalhando"
-	case host.Pausado:
-		return "Pausado"
-	case host.Confirmar:
-		return "Confirmar?"
-	case host.Erro:
-		return "Erro"
-	}
-	return "Barroso Pilot"
-}
 
 var phCorOrbe = map[host.Estado]uint32{
 	host.Ouvindo: 0x32D4F5, host.Pensando: 0x32D4F5, host.Verificando: 0x32D4F5, host.Agindo: 0x32D4F5,
@@ -379,7 +377,14 @@ func (p *phPainel) calcular(estado host.Estado, texto string, mini, entrada bool
 		return l
 	}
 	procSelectObject.Call(p.dc, p.fonte)
-	s := d.cabe(phRotuloEstado(estado, texto), k(300))
+	p.mu.Lock()
+	gravTem, ritmo, titulo := p.gravTem, p.ritmo, p.titulo
+	p.mu.Unlock()
+	larg := k(300)
+	if titulo != "" {
+		larg = k(360)
+	}
+	s := d.cabe(phRotulo(estado, texto, titulo), larg)
 	tw := d.larguraTexto(s)
 	x := pad
 	l.orbe = phRect{int32(x), int32((alt - k(22)) / 2), int32(x + k(22)), int32((alt-k(22))/2 + k(22))}
@@ -391,17 +396,18 @@ func (p *phPainel) calcular(estado host.Estado, texto string, mini, entrada bool
 		l.btn[i], l.tem[i] = phRect{int32(x), int32((alt - bw) / 2), int32(x + bw), int32((alt-bw)/2 + bw)}, true
 		x += bw + k(6)
 	}
-	p.mu.Lock()
-	gravTem := p.gravTem
-	p.mu.Unlock()
 	if gravTem {
 		add(phBtGravar)
+	}
+	if ritmo > 0 {
+		add(phBtRitmo)
 	}
 	add(phBtMic)
 	add(phBtTeclado)
 	if phTrabalhando(estado) {
 		add(phBtParar)
 	}
+	add(phBtOnda)
 	add(phBtMin)
 	l.w = x - k(6) + pad
 	l.h = alt
@@ -496,7 +502,7 @@ func (p *phPainel) pintar(hwnd uintptr) {
 	}
 	p.mu.Lock()
 	estado, texto, mudo, mini, entrada := p.estado, p.texto, p.mudo, p.mini, p.entrada
-	grava := p.grava
+	grava, ritmo, titulo := p.grava, p.ritmo, p.titulo
 	buf := append([]rune(nil), p.buf...)
 	p.mu.Unlock()
 	l := p.lay
@@ -523,7 +529,7 @@ func (p *phPainel) pintar(hwnd uintptr) {
 		return
 	}
 	procSelectObject.Call(p.dc, p.fonte)
-	s := d.cabe(phRotuloEstado(estado, texto), int(l.texto.R-l.texto.L)+k(2))
+	s := d.cabe(phRotulo(estado, texto, titulo), int(l.texto.R-l.texto.L)+k(2))
 	d.texto(int(l.texto.L), k(10), s, phPnTexto)
 	if entrada {
 		_ = s
@@ -548,6 +554,25 @@ func (p *phPainel) pintar(hwnd uintptr) {
 			pena(phPnApagado, max(2, k(2)), func() {
 				procEllipse.Call(d.dc, uintptr(bx-k(6)), uintptr(by-k(6)), uintptr(bx+k(6)), uintptr(by+k(6)))
 			})
+		}
+	}
+	// velocidade: três barras crescentes; acesas até a velocidade em uso
+	if l.tem[phBtRitmo] {
+		bx, by, _ := bt(phBtRitmo, false)
+		for i := 0; i < 3; i++ {
+			c := uint32(phPnApagado)
+			if i < ritmo {
+				c = phPnTexto
+			}
+			alt := k(4 + 4*i)
+			d.retangulo(bx-k(7)+i*k(5), by+k(6)-alt, k(3), alt, c)
+		}
+	}
+	// onda sonora: encerra a sessão de voz
+	if l.tem[phBtOnda] {
+		bx, by, _ := bt(phBtOnda, false)
+		for i, alt := range []int{4, 9, 14, 9, 4} {
+			d.redondo(bx-k(8)+i*k(4)-k(1), by-k(alt)/2, k(2)+1, k(alt), k(2), 0x32D4F5)
 		}
 	}
 	// mic
@@ -744,6 +769,15 @@ func (p *phPainel) clicou(hwnd uintptr, b int) {
 	case phBtParar:
 		p.mu.Unlock()
 		p.enviar(host.Controle{Tipo: host.Parar})
+		return
+	case phBtOnda:
+		p.mu.Unlock()
+		p.enviar(host.Controle{Tipo: host.Encerrar})
+		return
+	case phBtRitmo:
+		// as barras só mudam quando o agente confirmar (Ritmo)
+		p.mu.Unlock()
+		p.enviar(host.Controle{Tipo: host.Velocidade})
 		return
 	case phBtGravar:
 		// o ponto só muda quando o gravador confirmar (Gravando)

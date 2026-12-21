@@ -116,6 +116,25 @@ func (h *HostWindows) Gravando(ligado bool) {
 	}
 }
 
+var (
+	_ host.PainelTitulo = (*HostWindows)(nil)
+	_ host.PainelRitmo  = (*HostWindows)(nil)
+)
+
+// Titulo põe na pílula o título da tarefa em curso ("" tira).
+func (h *HostWindows) Titulo(t string) {
+	if p := h.ov.painel.Load(); p != nil {
+		p.Titulo(t)
+	}
+}
+
+// Ritmo mostra a velocidade em uso no botão de velocidade do painel.
+func (h *HostWindows) Ritmo(barras int, _ string) {
+	if p := h.ov.painel.Load(); p != nil {
+		p.Ritmo(barras)
+	}
+}
+
 // PosicaoPainel diz onde o painel está na tela, para a gravação desenhá-lo
 // nos quadros (a janela dele é excluída da captura).
 func (h *HostWindows) PosicaoPainel() (x, y, w, alt int, ok bool) {

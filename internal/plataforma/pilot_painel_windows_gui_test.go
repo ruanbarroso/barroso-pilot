@@ -143,6 +143,48 @@ func TestPainelWindowsGUI(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 	})
 
+	t.Run("titulo-na-pilula", func(t *testing.T) {
+		larg := func() int32 { rc, _, _ := p.Posicao(); return rc.R - rc.L }
+		sem := larg()
+		hw.Titulo("Abrir ticket pendente")
+		time.Sleep(400 * time.Millisecond)
+		if com := larg(); com <= sem {
+			t.Errorf("a pílula devia crescer com o título: %d -> %d px", sem, com)
+		}
+		hw.Titulo("")
+		time.Sleep(400 * time.Millisecond)
+		if d := larg(); d != sem {
+			t.Errorf("sem título a pílula devia voltar a %d px: %d", sem, d)
+		}
+	})
+
+	t.Run("velocidade", func(t *testing.T) {
+		if p.lay.tem[phBtRitmo] {
+			t.Error("o botão de velocidade só aparece depois de Ritmo")
+		}
+		hw.Ritmo(2, "Equilibrado")
+		time.Sleep(400 * time.Millisecond)
+		if !p.lay.tem[phBtRitmo] {
+			t.Fatal("o botão de velocidade devia aparecer")
+		}
+		clicarBtn(t, phBtRitmo)
+		c, ok := esperarCtl()
+		if !ok || c.Tipo != host.Velocidade {
+			t.Fatalf("controle = %+v ok=%v", c, ok)
+		}
+	})
+
+	t.Run("onda-encerra-a-voz", func(t *testing.T) {
+		if !p.lay.tem[phBtOnda] {
+			t.Fatal("o botão de onda sonora devia estar no painel")
+		}
+		clicarBtn(t, phBtOnda)
+		c, ok := esperarCtl()
+		if !ok || c.Tipo != host.Encerrar {
+			t.Fatalf("controle = %+v ok=%v", c, ok)
+		}
+	})
+
 	t.Run("digitar", func(t *testing.T) {
 		clicarBtn(t, phBtTeclado)
 		time.Sleep(400 * time.Millisecond)
@@ -276,8 +318,18 @@ func TestPainelVisual(t *testing.T) {
 	p.Gravando(false)
 	salvar("gravacao-desligada")
 	p.Gravando(true)
+	p.Ritmo(2)
 	h.Barra(host.Agindo, "Abrindo calculadora")
 	salvar("trabalhando")
+	p.Titulo("Abrir ticket pendente")
+	salvar("trabalhando-titulo")
+	p.Ritmo(3)
+	h.Barra(host.Ouvindo, "")
+	salvar("ouvindo-titulo-rapido")
+	p.Ritmo(1)
+	p.Titulo("")
+	salvar("ouvindo-deliberado")
+	h.Barra(host.Agindo, "Abrindo calculadora")
 	p.mu.Lock()
 	p.entrada = true
 	p.buf = []rune("abra a calculadora")

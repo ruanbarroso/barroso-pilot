@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -115,5 +116,43 @@ func TestGravacaoLigadaPorPadraoEDesligavel(t *testing.T) {
 	}
 	if !Carregar().GravarSessao() {
 		t.Fatal("session_recording=true liga a gravação")
+	}
+}
+
+func TestDefinirCampoPreservaOResto(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BARROSO_PILOT_HOME", dir)
+	caminho := filepath.Join(dir, "config.json")
+	// sem arquivo: cria
+	if err := DefinirCampo("speed", "fast"); err != nil {
+		t.Fatal(err)
+	}
+	if p := Carregar(); p.Velocidade != "fast" {
+		t.Fatalf("speed = %q", p.Velocidade)
+	}
+	// campos que já estavam (inclusive desconhecidos) ficam
+	if err := os.WriteFile(caminho, []byte(`{"pilot_mode":"guia","session_recording":false,"futuro":{"a":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := DefinirCampo("speed", "deliberate"); err != nil {
+		t.Fatal(err)
+	}
+	p := Carregar()
+	if p.Velocidade != "deliberate" || p.Modo != "guia" || p.GravarSessao() {
+		t.Fatalf("config depois de DefinirCampo: %+v", p)
+	}
+	b, _ := os.ReadFile(caminho)
+	if !strings.Contains(string(b), `"futuro"`) {
+		t.Fatalf("o campo desconhecido sumiu: %s", b)
+	}
+	// arquivo inválido não é sobrescrito
+	if err := os.WriteFile(caminho, []byte(`{quebrado`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := DefinirCampo("speed", "fast"); err == nil {
+		t.Fatal("config.json inválido devia dar erro")
+	}
+	if b, _ := os.ReadFile(caminho); string(b) != `{quebrado` {
+		t.Fatalf("o arquivo inválido foi alterado: %s", b)
 	}
 }

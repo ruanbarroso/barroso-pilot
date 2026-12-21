@@ -41,6 +41,9 @@ type Preferencias struct {
 	// Gravacao liga a gravação local da sessão do Pilot (linha do tempo,
 	// quadros e áudio em <home>/sessoes). Ausente = ligada; false desliga.
 	Gravacao *bool `json:"session_recording,omitempty"`
+	// Velocidade do Pilot: "deliberate", "balanced" (padrão) ou "fast". O
+	// botão de velocidade do painel e a voz ("modo rápido") gravam aqui.
+	Velocidade string `json:"speed,omitempty"`
 }
 
 // GravarSessao diz se a sessão do Pilot deve ser gravada em disco (padrão: sim).
@@ -115,6 +118,7 @@ func Carregar() Preferencias {
 	p.Modo = disk.Modo
 	p.ModoTrava = disk.ModoTrava
 	p.Gravacao = disk.Gravacao
+	p.Velocidade = disk.Velocidade
 	return p
 }
 
@@ -152,6 +156,37 @@ func Salvar(p Preferencias) {
 	_ = os.MkdirAll(Home(), 0o700)
 	b, _ := json.MarshalIndent(p, "", "  ")
 	_ = os.WriteFile(filepath.Join(Home(), "config.json"), b, 0o600)
+}
+
+// DefinirCampo grava um campo do config.json sem tocar nos outros (inclusive
+// os que esta versão não conhece). Cria o arquivo se não existir.
+func DefinirCampo(nome string, valor any) error {
+	caminho := filepath.Join(Home(), "config.json")
+	campos := map[string]json.RawMessage{}
+	if b, err := os.ReadFile(caminho); err == nil {
+		if err := json.Unmarshal(b, &campos); err != nil {
+			return fmt.Errorf("config.json inválido, não alterei: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	v, err := json.Marshal(valor)
+	if err != nil {
+		return err
+	}
+	campos[nome] = v
+	b, err := json.MarshalIndent(campos, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(Home(), 0o700); err != nil {
+		return err
+	}
+	tmp := caminho + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, caminho)
 }
 
 // Dicionario lê as palavras-chave, uma por linha, ignorando comentários (#).

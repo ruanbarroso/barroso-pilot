@@ -123,6 +123,14 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 	cfg.Audio = grav.Audio
 	cfg.AudioResposta = grav.AudioResposta
 	cfg.Gravar = grav.Ligar
+	// Velocidade (Deliberado, Equilibrado, Rápido): "speed" no config.json; o
+	// botão do painel e a voz trocam e a escolha fica guardada.
+	cfg.Velocidade = agente.VelocidadeDe(pref.Velocidade)
+	cfg.AoMudarVelocidade = func(v agente.Velocidade) {
+		if err := config.DefinirCampo("speed", agente.ChaveVelocidade(v)); err != nil {
+			fmt.Fprintf(log, "%s pilot: não guardei a velocidade: %v\n", time.Now().Format("15:04:05.000"), err)
+		}
+	}
 	var ag *agente.Agente
 	if dest.Provider != config.ProviderGoogle {
 		gw := gateway.Novo(dest.BaseURL, dest.APIKey)

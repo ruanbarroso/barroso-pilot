@@ -56,6 +56,17 @@ func NomeVelocidade(v Velocidade) string {
 	return "Equilibrado"
 }
 
+// ChaveVelocidade é o nome da velocidade no config.json ("speed").
+func ChaveVelocidade(v Velocidade) string {
+	switch v {
+	case Deliberada:
+		return "deliberate"
+	case Rapida:
+		return "fast"
+	}
+	return "balanced"
+}
+
 // VelocidadeDe lê a velocidade de um texto de configuração ("deliberate",
 // "balanced", "fast" e os nomes em português). Texto desconhecido dá a padrão.
 func VelocidadeDe(s string) Velocidade {
