@@ -54,6 +54,35 @@ scp ruanb@100.78.20.116:C:/Users/ruanb/.barroso-pilot/sessoes/<pasta>/resumo.txt
 scp -r ruanb@100.78.20.116:C:/Users/ruanb/.barroso-pilot/sessoes/<pasta> .     # a sessão inteira
 ```
 
+## Comandos de voz, velocidade e desenhos
+
+Alguns comandos são atendidos no próprio computador, sem esperar o modelo. Só valem quando são a fala inteira (uma frase curta), para não disparar no meio de um pedido:
+
+| Você diz | O que acontece |
+|---|---|
+| "para", "pare", "stop", "chega" | Pausa na hora o que estiver fazendo. |
+| "limpa", "limpa a tela", "apaga os desenhos" | Apaga os desenhos da tela. |
+| "desfaz" | Envia Ctrl+Z (Cmd+Z no macOS). |
+| "modo rápido", "modo equilibrado", "modo deliberado", "mais devagar" | Troca a velocidade. |
+
+Na fala parcial o comando espera 400 ms para ter certeza de que a frase acabou; no fim da fala vale na hora.
+
+Clique antecipado: no modo `dirige`, quando o alvo do primeiro clique já está claro no que você está falando, o Pilot clica sem esperar o fim da frase. Se você se corrigir ("não, o outro"), ele cancela. Ações arriscadas (apagar, enviar, pagar) sempre esperam o fim da fala.
+
+Velocidade, em `"speed"` no `config.json` ou pelo botão de três barras do painel (Windows):
+
+| `speed` | Clique antecipado |
+|---|---|
+| `fast` | 150 ms depois de o alvo ficar claro. |
+| `balanced` (padrão) | 350 ms. |
+| `deliberate` | Nunca: espera você terminar de falar. |
+
+A velocidade só muda esse tempo de espera, não o ritmo do modelo.
+
+Painel (Windows): a pílula mostra o estado e o título da tarefa em 2 a 4 palavras ("Trabalhando · Abrir configurações"). O botão de onda sonora encerra a sessão de voz. O ponto vermelho liga e desliga a gravação.
+
+Desenhos: círculo, seta e sublinhado em traço de mão ciano, e um tique verde para itens concluídos. No Windows, ao chegar com o mouse perto dos desenhos aparece um X no canto; clicar nele apaga os desenhos e o clique não chega ao aplicativo. No Linux e no macOS os desenhos são os mesmos, sem o X nem os botões novos do painel.
+
 ## O que funciona hoje
 
 - Linux em sessão X11: ouvir, ver a tela, apontar, clicar, digitar, rolar, overlay e barra de estado. Provado em Xvfb com um app de teste (pedido falado, clique real, confirmação falada, modo guia, digitação).
