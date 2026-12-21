@@ -115,6 +115,36 @@ func TestCasar(t *testing.T) {
 	}
 }
 
+func TestSeguirFicaNoPrimeiroPasso(t *testing.T) {
+	es := []Elemento{
+		{Rotulo: "Salvar"}, {Rotulo: "Cancelar"}, {Rotulo: "Salvar como"}, {Rotulo: "Editar"}, {Rotulo: "Excluir"},
+		{Rotulo: "Pedido #11", Grupo: "Pendente", Ordem: 1}, {Rotulo: "Pedido #12", Grupo: "Pendente", Ordem: 2},
+	}
+	casos := []struct {
+		fala string
+		quer int
+	}{
+		{"Clica no botão Editar e depois no botão Excluir.", 3},
+		{"Clica no botão Cancelar. Não, o outro, o Salvar.", 0},
+		{"salvar, quer dizer, cancelar", 1},
+		{"clica em salvar como", 2},
+		{"clica em salvar como e depois em cancelar", 2},
+		{"abre o segundo ticket da coluna pendente e depois clica em salvar", 6},
+		{"clica em editar, na verdade em excluir, e depois salvar", 4},
+		{"Clica no botão", -1},
+	}
+	for _, c := range casos {
+		a, ok := Seguir(c.fala, es)
+		got := -1
+		if ok {
+			got = a.Indice
+		}
+		if got != c.quer {
+			t.Errorf("Seguir(%q) = %d, queria %d", c.fala, got, c.quer)
+		}
+	}
+}
+
 func TestEm(t *testing.T) {
 	es := []Elemento{
 		{Rotulo: "coluna", X0: 0, Y0: 0, X1: 500, Y1: 1000},
@@ -128,5 +158,34 @@ func TestEm(t *testing.T) {
 	}
 	if _, ok := Em(es, 900, 500, 0); ok {
 		t.Error("ponto fora não deveria casar")
+	}
+}
+
+func TestDescreveExigeADescricaoInteira(t *testing.T) {
+	es := []Elemento{
+		{Rotulo: "Salvar", X0: 0, Y0: 0, X1: 10, Y1: 10},
+		{Rotulo: "Cancelar", X0: 20, Y0: 0, X1: 30, Y1: 10},
+		{Rotulo: "zydon #1", Grupo: "Pendente", Ordem: 1},
+		{Rotulo: "zydon #2", Grupo: "Pendente", Ordem: 2},
+	}
+	casos := []struct {
+		desc string
+		quer int
+	}{
+		{"botão Salvar", 0},
+		{"o botão Cancelar", 1},
+		{"segundo ticket da coluna Pendente", 3},
+		{"campo ao lado do botão Salvar", -1},
+		{"ícone de engrenagem", -1},
+		{"Salvar como rascunho", -1},
+	}
+	for _, c := range casos {
+		i, ok := Descreve(c.desc, es)
+		if !ok {
+			i = -1
+		}
+		if i != c.quer {
+			t.Errorf("Descreve(%q) = %d, quer %d", c.desc, i, c.quer)
+		}
 	}
 }

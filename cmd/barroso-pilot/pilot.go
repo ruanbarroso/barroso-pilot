@@ -17,6 +17,8 @@ import (
 	"github.com/ruanbarroso/barroso-pilot/internal/gateway"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/agente"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ferramentas"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/mapa"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ouvido"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/sessao"
 	"github.com/ruanbarroso/barroso-pilot/internal/plataforma"
@@ -60,33 +62,60 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 	}
 	var conn *sessao.Sessao
 	var localizar func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error)
+	saida := io.MultiWriter(log, os.Stderr)
+	cfg := agente.Config{Host: h, Mic: mic, Modo: politica.ModoDe(modo), Log: saida}
+	var ag *agente.Agente
 	if dest.Provider != config.ProviderGoogle {
 		gw := gateway.Novo(dest.BaseURL, dest.APIKey)
 		localizar = func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error) {
 			p, ok, err := gw.ApontarRapido(ctx, jpg, alvo, contexto)
 			return p.X, p.Y, ok, err
 		}
+		// Reação no meio da fala: mapa da tela pronto antes do pedido, texto
+		// parcial da fala e um modelo de texto rápido para quando o rótulo não
+		// é dito ao pé da letra (ver agente/antecipar.go).
+		cfg.Mapear = func(ctx context.Context, jpg []byte) ([]mapa.Elemento, error) {
+			return gw.Mapear(ctx, gateway.ModeloMapear, jpg)
+		}
+		cfg.Decidir = func(ctx context.Context, fala string, es []mapa.Elemento) (int, error) {
+			return gw.Decidir(ctx, gateway.ModeloDecidir, fala, es)
+		}
+		ov := ouvido.Novo(ouvido.Config{
+			Idioma: "pt-BR",
+			Token: func(ctx context.Context) (string, string, error) {
+				tok, err := gw.LiveToken(ctx, "barroso-stt-stream")
+				return tok.Token, tok.Servido, err
+			},
+			OnParcial: func(t string) {
+				if ag != nil {
+					ag.AoParcial(t)
+				}
+			},
+			Log: func(f string, args ...any) {
+				fmt.Fprintf(saida, "%s pilot: ouvido: %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(f, args...))
+			},
+		})
+		go ov.Run(ctx)
+		cfg.Ouvido = ov
 	}
-	ag := agente.Novo(agente.Config{
-		Localizar: localizar,
-		Host:      h, Mic: mic, Modo: politica.ModoDe(modo), Log: io.MultiWriter(log, os.Stderr),
-		Abrir: func(ctx context.Context, ev sessao.Eventos, handle string) (agente.Conn, error) {
-			c := sc
-			c.Handle = handle
-			s, err := sessao.Abrir(ctx, c, ev)
-			if err != nil {
-				return nil, err
-			}
-			conn = s
-			if texto != "" && handle == "" {
-				go func() {
-					time.Sleep(1200 * time.Millisecond)
-					_ = s.Texto(ctx, texto)
-				}()
-			}
-			return s, nil
-		},
-	})
+	cfg.Localizar = localizar
+	cfg.Abrir = func(ctx context.Context, ev sessao.Eventos, handle string) (agente.Conn, error) {
+		c := sc
+		c.Handle = handle
+		s, err := sessao.Abrir(ctx, c, ev)
+		if err != nil {
+			return nil, err
+		}
+		conn = s
+		if texto != "" && handle == "" {
+			go func() {
+				time.Sleep(1200 * time.Millisecond)
+				_ = s.Texto(ctx, texto)
+			}()
+		}
+		return s, nil
+	}
+	ag = agente.Novo(cfg)
 	if espera > 0 {
 		var c context.CancelFunc
 		ctx, c = context.WithTimeout(ctx, espera)

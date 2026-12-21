@@ -18,6 +18,7 @@ import (
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/captura"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ferramentas"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/mapa"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/sessao"
 )
@@ -55,6 +56,20 @@ type Config struct {
 	// na grade 0-1000. ok=false: o alvo não está na tela. nil = usa só a
 	// coordenada que o modelo da Live mandou (que errava cards vizinhos).
 	Localizar func(ctx context.Context, jpg []byte, alvo, contexto string) (x, y float64, ok bool, err error)
+	// Ouvido recebe o áudio de cada fala para transcrever enquanto ela
+	// acontece; o texto volta em AoParcial. nil = sem reação no meio da fala.
+	Ouvido Ouvido
+	// Mapear lista os elementos clicáveis da captura (JPEG). É chamado quando
+	// a tela assenta, fora do caminho crítico. nil = sem mapa: sem cursor
+	// antecipado, e todo clique passa pelo Localizar.
+	Mapear func(ctx context.Context, jpg []byte) ([]mapa.Elemento, error)
+	// Decidir escolhe, só com texto, o elemento do mapa que a fala (talvez
+	// incompleta) nomeia; -1 = ainda não dá para saber. nil = só casa rótulo
+	// dito ao pé da letra.
+	Decidir func(ctx context.Context, fala string, es []mapa.Elemento) (int, error)
+	// Evento recebe os marcos da sessão (texto parcial, mapa, cursor
+	// antecipado...) para a linha do tempo da gravação. Não pode bloquear.
+	Evento func(tipo string, dados map[string]any)
 }
 
 // Agente é uma sessão de copiloto.
@@ -117,6 +132,13 @@ type Agente struct {
 	// ultimoUsuario é o instante (UnixNano) da última entrada do usuário.
 	ultimoUsuario atomic.Int64
 	balaoSeq      atomic.Int64
+
+	// raiz é o contexto da Run, para o trabalho disparado pela fala parcial.
+	raiz context.Context
+	// ant é o mapa da tela e o cursor antecipado (antecipar.go).
+	ant antecipacao
+	// evento é Config.Evento (nil = ninguém ouvindo).
+	evento func(tipo string, dados map[string]any)
 }
 
 // RetomaApos é quanto tempo o usuário precisa ficar parado para uma pausa
@@ -140,6 +162,8 @@ func Novo(c Config) *Agente {
 	a := &Agente{c: c, forcar: make(chan struct{}, 1), fila: make(chan sessao.Chamada, 32), cancelIDs: map[string]context.CancelFunc{}}
 	a.w, a.h = c.Host.Tamanho()
 	a.pn, _ = c.Host.(host.Painel)
+	a.ant.idx = -1
+	a.evento = c.Evento
 	return a
 }
 
@@ -151,6 +175,9 @@ func (a *Agente) logf(f string, args ...any) {
 func (a *Agente) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	a.mu.Lock()
+	a.raiz = ctx
+	a.mu.Unlock()
 	if err := a.abrir(ctx); err != nil {
 		return err
 	}
@@ -168,7 +195,7 @@ func (a *Agente) Run(ctx context.Context) error {
 		}
 		defer a.c.Mic.Parar()
 	}
-	fs := []func(context.Context){a.laçoFrames, a.laçoEntrada, a.laçoMouse, a.laçoFerramentas, a.laçoRetomar}
+	fs := []func(context.Context){a.laçoFrames, a.laçoEntrada, a.laçoMouse, a.laçoFerramentas, a.laçoRetomar, a.laçoMapa}
 	if a.pn != nil {
 		fs = append(fs, a.laçoControles)
 	}
@@ -350,6 +377,20 @@ func (a *Agente) blocoAudio(pcm []byte) {
 		a.mu.Lock()
 		a.falouEm = time.Now()
 		a.mu.Unlock()
+	}
+	if ov := a.c.Ouvido; ov != nil {
+		// O ouvido recebe exatamente o que a porta deixa passar (com a
+		// pré-rolagem), em paralelo à sessão ao vivo.
+		if r.Abriu {
+			a.falaNova()
+			ov.Inicio()
+		}
+		for _, b := range r.Enviar {
+			ov.Audio(b)
+		}
+		if r.Fechou {
+			ov.Fim()
+		}
 	}
 	cn := a.conn_()
 	if cn == nil {
@@ -1070,7 +1111,7 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 // erro para o modelo se o localizador diz que o alvo não está na tela; se o
 // localizador falha ou não existe, mantém a coordenada original.
 func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]any, x, y *int) string {
-	if a.c.Localizar == nil {
+	if a.c.Localizar == nil && a.c.Mapear == nil {
 		return ""
 	}
 	if acao != "click" && acao != "double_click" && acao != "right_click" && acao != "move" {
@@ -1080,8 +1121,21 @@ func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]a
 	if alvo == "" {
 		return ""
 	}
-	_, jpg, err := a.capturar()
+	mini, jpg, err := a.capturar()
 	if err != nil {
+		return ""
+	}
+	// Primeiro o mapa que já está pronto: resolve o alvo sem visão.
+	tm := time.Now()
+	if nx, ny, origem, ok := a.alvoNoMapa(ctx, mini, alvo, numero(args, "x", -1), numero(args, "y", -1)); ok {
+		a.logf("alvo %q pelo mapa (%s) em %dms: modelo (%d,%d) -> (%d,%d)", alvo, origem, time.Since(tm).Milliseconds(), *x, *y, nx, ny)
+		if a.evento != nil {
+			a.evento("alvo", map[string]any{"alvo": alvo, "origem": "mapa: " + origem, "ms": time.Since(tm).Milliseconds(), "x": nx, "y": ny})
+		}
+		*x, *y = nx, ny
+		return ""
+	}
+	if a.c.Localizar == nil {
 		return ""
 	}
 	a.mu.Lock()

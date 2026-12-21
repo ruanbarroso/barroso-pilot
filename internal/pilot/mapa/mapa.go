@@ -178,6 +178,8 @@ var ordinais = map[string]int{
 type Achado struct {
 	// Indice é a posição do elemento na lista.
 	Indice int
+	// Ini é a posição, na fala, da primeira palavra do alvo.
+	Ini int
 	// Fim é a posição, na fala, da palavra logo depois do alvo: serve para o
 	// chamador saber se um alvo novo foi dito depois do que ele já tratou.
 	Fim int
@@ -189,7 +191,10 @@ type Achado struct {
 // desiste (ok=false) quando dois elementos têm o mesmo rótulo: aí quem decide
 // é um modelo, não um palpite.
 func Casar(fala string, es []Elemento) (Achado, bool) {
-	f := Palavras(fala)
+	return casar(Palavras(fala), es)
+}
+
+func casar(f []string, es []Elemento) (Achado, bool) {
 	if len(f) == 0 {
 		return Achado{}, false
 	}
@@ -255,7 +260,63 @@ func Casar(fala string, es []Elemento) (Achado, bool) {
 	if melhor < 0 || empate {
 		return Achado{}, false
 	}
-	return Achado{Indice: melhor, Fim: fimMelhor}, true
+	return Achado{Indice: melhor, Ini: fimMelhor - tamMelhor, Fim: fimMelhor}, true
+}
+
+// corrigem são as palavras com que o usuário troca de alvo no meio da frase
+// ("não, o outro", "quer dizer", "ou melhor", "na verdade").
+var corrigem = map[string]bool{
+	"nao": true, "outro": true, "outra": true, "errei": true, "espera": true, "pera": true,
+	"alias": true, "melhor": true, "digo": true, "dizer": true, "verdade": true,
+	"desculpa": true, "ops": true, "corrigindo": true,
+}
+
+// Seguir acha o alvo para onde o cursor deve ir AGORA, acompanhando a fala
+// palavra por palavra: fica no PRIMEIRO alvo dito e só troca quando o usuário
+// se corrige ("o Cancelar. Não, o Salvar" dá Salvar) ou quando o rótulo
+// cresce ("Salvar" vira "Salvar como"). Num pedido de vários passos ("clica
+// em Editar e depois em Excluir") o cursor fica em Editar, que é o passo que
+// vai acontecer primeiro; Casar daria Excluir.
+func Seguir(fala string, es []Elemento) (Achado, bool) {
+	f := Palavras(fala)
+	var atual Achado
+	tem := false
+	for k := 1; k <= len(f); k++ {
+		ac, ok := casar(f[:k], es)
+		if !ok || ac.Fim != k {
+			continue
+		}
+		switch {
+		case !tem:
+			atual, tem = ac, true
+		case ac.Ini < atual.Fim:
+			// O mesmo trecho da fala, agora com um rótulo mais longo.
+			atual = ac
+		case ac.Indice != atual.Indice && corrige(f[atual.Fim:ac.Ini]):
+			atual = ac
+		}
+	}
+	return atual, tem
+}
+
+func corrige(entre []string) bool {
+	for _, p := range entre {
+		if corrigem[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// Corrigiu diz se, depois da palavra de posição `de`, a fala tem uma palavra
+// de correção: o usuário trocou de alvo, mesmo que o alvo novo ainda não
+// tenha sido reconhecido pelo rótulo.
+func Corrigiu(fala string, de int) bool {
+	f := Palavras(fala)
+	if de < 0 || de > len(f) {
+		return false
+	}
+	return corrige(f[de:])
 }
 
 // identifica diz se as palavras bastam para nomear um elemento.
@@ -301,4 +362,62 @@ func Em(es []Elemento, x, y, folga float64) (int, bool) {
 		}
 	}
 	return melhor, melhor >= 0
+}
+
+// genericas são as palavras que dizem o TIPO do elemento ou só ligam a
+// frase; numa descrição de alvo elas não distinguem um elemento de outro.
+var genericas = map[string]bool{
+	"botao": true, "botoes": true, "aba": true, "abas": true, "guia": true, "campo": true,
+	"caixa": true, "selecao": true, "link": true, "icone": true, "menu": true, "item": true,
+	"opcao": true, "coluna": true, "lista": true, "linha": true, "cartao": true, "card": true,
+	"ticket": true, "tarefa": true, "entrada": true, "texto": true, "tela": true, "janela": true,
+	"pagina": true, "navegador": true, "barra": true, "chamado": true, "pedido": true,
+	"button": true, "tab": true, "field": true, "input": true, "the": true, "in": true,
+	"on": true, "of": true, "column": true, "checkbox": true,
+}
+
+// Descreve acha o elemento que uma DESCRIÇÃO de alvo nomeia ("botão Salvar",
+// "segundo ticket da coluna Pendente"). É mais exigente que Casar: a
+// descrição inteira tem de ser o rótulo (ou o ordinal e o grupo) mais
+// palavras genéricas. "o campo ao lado do botão Salvar" cita Salvar mas não é
+// o Salvar; aí devolve ok=false e quem decide é um modelo.
+func Descreve(desc string, es []Elemento) (int, bool) {
+	ac, ok := Casar(desc, es)
+	if !ok {
+		return 0, false
+	}
+	e := es[ac.Indice]
+	usadas := map[string]bool{}
+	for _, p := range Palavras(e.Rotulo) {
+		usadas[p] = true
+	}
+	for _, p := range Palavras(e.Grupo) {
+		usadas[p] = true
+	}
+	for _, p := range Palavras(desc) {
+		if usadas[p] || vazias[p] || genericas[p] {
+			continue
+		}
+		if _, ord := ordinais[p]; ord {
+			continue
+		}
+		return 0, false
+	}
+	return ac.Indice, true
+}
+
+// Lista escreve os elementos um por linha, numerados a partir de 0, para um
+// modelo de texto escolher: `7 [Pendente 2] zydon-tickets #3901`.
+func Lista(es []Elemento) string {
+	var b strings.Builder
+	for i, e := range es {
+		b.WriteString(strconv.Itoa(i))
+		b.WriteByte(' ')
+		if e.Grupo != "" {
+			b.WriteString("[" + e.Grupo + " " + strconv.Itoa(e.Ordem) + "] ")
+		}
+		b.WriteString(strings.Join(strings.Fields(e.Rotulo), " "))
+		b.WriteByte('\n')
+	}
+	return b.String()
 }

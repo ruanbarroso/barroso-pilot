@@ -19,6 +19,14 @@ type hostFalso struct {
 	cliques int
 	barra   host.Estado
 	ev      chan host.Evento
+	curs    []cursorVisto
+}
+
+// cursorVisto é uma chamada a Cursor: onde o cursor do Pilot foi mandado.
+type cursorVisto struct {
+	x, y int
+	vis  bool
+	em   time.Time
 }
 
 func (h *hostFalso) Tamanho() (int, int) { return 1000, 1000 }
@@ -42,7 +50,11 @@ func (h *hostFalso) Rolar(x, y, dx, dy int) error  { return nil }
 func (h *hostFalso) Digitar(string) error          { return nil }
 func (h *hostFalso) Teclas(string) error           { return nil }
 func (h *hostFalso) Abrir(string) error            { return nil }
-func (h *hostFalso) Cursor(int, int, bool)         {}
+func (h *hostFalso) Cursor(x, y int, vis bool) {
+	h.mu.Lock()
+	h.curs = append(h.curs, cursorVisto{x, y, vis, time.Now()})
+	h.mu.Unlock()
+}
 func (h *hostFalso) Marcar(host.Marca)             {}
 func (h *hostFalso) Limpar()                       {}
 func (h *hostFalso) Barra(e host.Estado, _ string) { h.mu.Lock(); h.barra = e; h.mu.Unlock() }
