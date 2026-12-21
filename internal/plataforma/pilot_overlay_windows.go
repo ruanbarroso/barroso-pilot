@@ -5,7 +5,6 @@ package plataforma
 import (
 	"errors"
 	"fmt"
-	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/traco"
 )
 
 // phOverlay desenha o cursor do Pilot, as marcas e a barra de controle numa
@@ -58,6 +58,7 @@ var (
 	procEllipse                    = gdi32.NewProc("Ellipse")
 	procRectangle                  = gdi32.NewProc("Rectangle")
 	procPolygon                    = gdi32.NewProc("Polygon")
+	procPolyline                   = gdi32.NewProc("Polyline")
 	procGetStockObject             = gdi32.NewProc("GetStockObject")
 	procSetBkMode                  = gdi32.NewProc("SetBkMode")
 	procSetTextColor               = gdi32.NewProc("SetTextColor")
@@ -83,6 +84,14 @@ type phOverlay struct {
 	estado host.Estado
 	texto  string
 	baloes []phBalao
+	// X que dispensa os desenhos: aparece quando o mouse chega perto deles.
+	// xX,xY é o centro (recalculado quando as marcas mudam); xVis diz se está
+	// à mostra; xSolta manda engolir a soltura do clique que o apertou.
+	xX, xY  int
+	xTem    bool
+	xVis    bool
+	xSolta  bool
+	xLimite traco.Ret
 
 	painel atomic.Pointer[phPainel] // criado na thread; nil se não deu
 
@@ -131,6 +140,7 @@ func (o *phOverlay) Cursor(x, y int, vis bool) {
 func (o *phOverlay) Marcar(m host.Marca) {
 	o.mu.Lock()
 	o.marcas = append(o.marcas, m)
+	o.medirX()
 	o.mu.Unlock()
 	o.acordar()
 }
@@ -138,8 +148,61 @@ func (o *phOverlay) Marcar(m host.Marca) {
 func (o *phOverlay) Limpar() {
 	o.mu.Lock()
 	o.marcas = nil
+	o.medirX()
 	o.mu.Unlock()
 	o.acordar()
+}
+
+// medirX recalcula onde fica o X dos desenhos. Chamar com o.mu preso.
+func (o *phOverlay) medirX() {
+	o.xLimite = traco.Limites(o.marcas)
+	o.xX, o.xY, o.xTem = traco.Dispensar(o.marcas, o.w, o.h)
+	if !o.xTem {
+		o.xVis = false
+	}
+}
+
+// mouse recebe do hook cada movimento e clique esquerdo do usuário. Mostra o
+// X quando o mouse chega perto dos desenhos e, no clique em cima dele, apaga
+// os desenhos. Devolve true quando o evento é do X e não deve chegar ao
+// aplicativo que está por baixo (a janela do overlay é transparente ao mouse).
+func (o *phOverlay) mouse(x, y int, desceu, subiu bool) bool {
+	o.mu.Lock()
+	if subiu {
+		engole := o.xSolta
+		o.xSolta = false
+		o.mu.Unlock()
+		return engole
+	}
+	if !o.xTem {
+		o.mu.Unlock()
+		return false
+	}
+	dx, dy := x-o.xX, y-o.xY
+	noX := dx*dx+dy*dy <= (traco.RaioX+3)*(traco.RaioX+3)
+	if desceu {
+		if !noX || !o.xVis {
+			o.mu.Unlock()
+			return false
+		}
+		o.marcas = nil
+		o.medirX()
+		o.xSolta = true
+		o.mu.Unlock()
+		o.acordar()
+		if p := o.painel.Load(); p != nil {
+			p.enviar(host.Controle{Tipo: host.LimparDesenhos})
+		}
+		return true
+	}
+	vis := noX || o.xLimite.Contem(x, y, traco.FolgaX)
+	mudou := vis != o.xVis
+	o.xVis = vis
+	o.mu.Unlock()
+	if mudou {
+		o.acordar()
+	}
+	return false
 }
 
 func (o *phOverlay) Barra(e host.Estado, t string) {
@@ -309,7 +372,8 @@ var phCorEstado = map[host.Estado]uint32{
 }
 
 const (
-	phCorMarca  = 0xFF2D55
+	phCorMarca  = 0x32D7FF // ciano dos desenhos
+	phCorTique  = 0x30D158 // verde do tique de checklist
 	phCorCursor = 0x9EFF00
 	phCorBranco = 0xFFFFFF
 	phCorPreto  = 0x141414
@@ -326,6 +390,7 @@ func (o *phOverlay) desenhar(hwnd uintptr) {
 	cur := o.cursor
 	marcas := append([]host.Marca(nil), o.marcas...)
 	estado, texto := o.estado, o.texto
+	xX, xY, xVis := o.xX, o.xY, o.xVis && o.xTem
 	agora := time.Now()
 	vivos := o.baloes[:0]
 	for _, b := range o.baloes {
@@ -352,6 +417,9 @@ func (o *phOverlay) desenhar(hwnd uintptr) {
 	d := phDesenho{dc: o.mdc, w: o.w, h: o.h}
 	for _, m := range marcas {
 		d.marca(m)
+	}
+	if xVis {
+		d.dispensar(xX, xY)
 	}
 	if p := o.painel.Load(); p != nil {
 		if len(baloes) > 0 {
@@ -454,32 +522,48 @@ func (d *phDesenho) etiqueta(x, y int, texto string, fundo, letra uint32) {
 	d.texto(x+6, y+3, s, letra)
 }
 
-func (d *phDesenho) marca(m host.Marca) {
-	switch m.Tipo {
-	case host.Circulo:
-		r := max(m.X2, 6)
-		d.com(phCorPreto, 8, -1, func() { procEllipse.Call(d.dc, uintptr(m.X1-r), uintptr(m.Y1-r), uintptr(m.X1+r), uintptr(m.Y1+r)) })
-		d.com(phCorMarca, 4, -1, func() { procEllipse.Call(d.dc, uintptr(m.X1-r), uintptr(m.Y1-r), uintptr(m.X1+r), uintptr(m.Y1+r)) })
-	case host.Caixa:
-		x1, y1, x2, y2 := min(m.X1, m.X2), min(m.Y1, m.Y2), max(m.X1, m.X2), max(m.Y1, m.Y2)
-		d.com(phCorPreto, 8, -1, func() { procRectangle.Call(d.dc, uintptr(x1), uintptr(y1), uintptr(x2), uintptr(y2)) })
-		d.com(phCorMarca, 4, -1, func() { procRectangle.Call(d.dc, uintptr(x1), uintptr(y1), uintptr(x2), uintptr(y2)) })
-	case host.Seta:
-		ang := math.Atan2(float64(m.Y2-m.Y1), float64(m.X2-m.X1))
-		corpo := func() {
-			d.linha(m.X1, m.Y1, m.X2, m.Y2)
-			for _, da := range []float64{2.6, -2.6} {
-				d.linha(m.X2, m.Y2, m.X2+int(18*math.Cos(ang+da)), m.Y2+int(18*math.Sin(ang+da)))
+// tracos liga os pontos de cada linha com a caneta redonda: contorno escuro
+// por baixo, para o traço aparecer em fundo claro, e a cor por cima.
+func (d *phDesenho) tracos(ls [][]traco.P, cor uint32, esp int) {
+	for _, c := range [][2]uint32{{phCorPreto, uint32(esp + 4)}, {cor, uint32(esp)}} {
+		d.com(c[0], int(c[1]), -1, func() {
+			for _, l := range ls {
+				if len(l) < 2 {
+					continue
+				}
+				pts := make([]point, len(l))
+				for i, p := range l {
+					pts[i] = point{int32(p.X), int32(p.Y)}
+				}
+				procPolyline.Call(d.dc, uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)))
 			}
-		}
-		d.com(phCorPreto, 8, -1, corpo)
-		d.com(phCorMarca, 4, -1, corpo)
-	case host.Texto:
-		d.etiqueta(m.X1, m.Y1, m.Texto, phCorMarca, phCorBranco)
+		})
 	}
-	if m.Texto != "" && m.Tipo != host.Texto {
-		d.etiqueta(min(m.X1, m.X2)+4, min(m.Y1, m.Y2)-30, m.Texto, phCorMarca, phCorBranco)
+}
+
+// marca desenha uma anotação com traço de mão (pacote traco): ciano, e verde
+// para o tique de checklist.
+func (d *phDesenho) marca(m host.Marca) {
+	cor := uint32(phCorMarca)
+	if m.Tipo == host.Tique {
+		cor = phCorTique
 	}
+	d.tracos(traco.Linhas(m), cor, 4)
+	if x, y, ok := traco.Legenda(m); ok {
+		d.etiqueta(x, y, m.Texto, phCorPreto, phCorMarca)
+	}
+}
+
+// dispensar desenha o X redondo que apaga os desenhos, com o centro em (x,y).
+func (d *phDesenho) dispensar(x, y int) {
+	r := traco.RaioX
+	d.com(phCorBranco, 2, int64(phCorPreto), func() {
+		procEllipse.Call(d.dc, uintptr(x-r), uintptr(y-r), uintptr(x+r+1), uintptr(y+r+1))
+	})
+	d.com(phCorBranco, 2, -1, func() {
+		d.linha(x-4, y-4, x+5, y+5)
+		d.linha(x+4, y-4, x-5, y+5)
+	})
 }
 
 func (d *phDesenho) barra(e host.Estado, texto string) {

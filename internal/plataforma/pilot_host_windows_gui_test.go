@@ -229,7 +229,7 @@ func TestHostWindowsGUI(t *testing.T) {
 			}
 			return
 		}
-		cursor, marca := cont(0x9E, 0xFF, 0x00), cont(0xFF, 0x2D, 0x55)
+		cursor, marca := cont(0x9E, 0xFF, 0x00), cont(0x32, 0xD7, 0xFF)
 		barra := cont(0x7C, 0x5C, 0xFF)
 		t.Logf("pixels do cursor=%d marca=%d barra(Agindo)=%d", cursor, marca, barra)
 		// O overlay é excluído da captura (WDA_EXCLUDEFROMCAPTURE): se
@@ -249,7 +249,7 @@ func TestHostWindowsGUI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := cont(0x9E, 0xFF, 0x00) + cont(0xFF, 0x2D, 0x55); n != 0 {
+		if n := cont(0x9E, 0xFF, 0x00) + cont(0x32, 0xD7, 0xFF); n != 0 {
 			t.Errorf("overlay não sumiu (%d pixels)", n)
 		}
 	})
@@ -400,6 +400,94 @@ func TestHostWindowsGUI(t *testing.T) {
 				t.Errorf("Esc do Pilot virou evento do usuário: %+v", e)
 			}
 		}
+	})
+
+	t.Run("x-dos-desenhos", func(t *testing.T) {
+		cerca(t)
+		// mouse "do usuário": injetado sem a marca do Pilot
+		usuario := func(flags uint32, x, y int) {
+			in := []phInputMouse{{Type: inputMouse, Mi: phMouseInput{DwFlags: flags}}}
+			if flags&miMove != 0 {
+				in[0].Mi.Dx, in[0].Mi.Dy = hw.normalizar(x, hw.w), hw.normalizar(y, hw.h)
+			}
+			if _, err := phEnviar(unsafe.Pointer(&in[0]), 1); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
+		ov := hw.ov
+		estado := func() (n int, vis bool) {
+			ov.mu.Lock()
+			defer ov.mu.Unlock()
+			return len(ov.marcas), ov.xVis
+		}
+		h.Limpar()
+		usuario(miMove|miAbsolute, cx+300, cy+200)
+		h.Marcar(host.Marca{Tipo: host.Circulo, X1: cx, Y1: cy, X2: 60})
+		h.Marcar(host.Marca{Tipo: host.Seta, X1: cx + 150, Y1: cy + 120, X2: cx + 50, Y2: cy + 40})
+		h.Marcar(host.Marca{Tipo: host.Sublinhado, X1: cx - 50, Y1: cy + 90, X2: cx + 60, Y2: cy + 90})
+		h.Marcar(host.Marca{Tipo: host.Tique, X1: cx - 40, Y1: cy + 130, Texto: "Passo 1"})
+		time.Sleep(300 * time.Millisecond)
+		ov.mu.Lock()
+		xx, xy, tem := ov.xX, ov.xY, ov.xTem
+		ov.mu.Unlock()
+		if !tem {
+			t.Fatal("com desenhos na tela devia haver um X")
+		}
+		if phJanelaEm(xx, xy) != gui.hwnd {
+			t.Skipf("o X (%d,%d) caiu fora da janela de teste: não clico", xx, xy)
+		}
+		if _, vis := estado(); vis {
+			t.Error("com o mouse longe o X não aparece")
+		}
+		// um clique longe do X passa para o aplicativo e não apaga nada
+		guiLimpar()
+		usuario(miMove|miAbsolute, cx, cy)
+		if _, vis := estado(); !vis {
+			t.Error("com o mouse sobre os desenhos o X devia aparecer")
+		}
+		usuario(miLeftDown, 0, 0)
+		usuario(miLeftUp, 0, 0)
+		evs := guiEsperar(func(e []guiEv) bool { return guiContar(e, 0x0202) >= 1 })
+		if guiContar(evs, 0x0201) != 1 {
+			t.Errorf("o clique fora do X devia chegar ao aplicativo: %d", guiContar(evs, 0x0201))
+		}
+		if n, _ := estado(); n != 4 {
+			t.Fatalf("o clique fora do X apagou desenhos: sobraram %d", n)
+		}
+		// o clique no X apaga os desenhos e não chega ao aplicativo
+		for len(hw.Controles()) > 0 {
+			<-hw.Controles()
+		}
+		guiLimpar()
+		usuario(miMove|miAbsolute, xx, xy)
+		usuario(miLeftDown, 0, 0)
+		usuario(miLeftUp, 0, 0)
+		time.Sleep(300 * time.Millisecond)
+		if n, vis := estado(); n != 0 || vis {
+			t.Fatalf("o clique no X devia apagar os desenhos: sobraram %d, X visível=%v", n, vis)
+		}
+		if evs := guiEventos(); guiContar(evs, 0x0201) != 0 || guiContar(evs, 0x0202) != 0 {
+			t.Errorf("o clique no X vazou para o aplicativo: down=%d up=%d", guiContar(evs, 0x0201), guiContar(evs, 0x0202))
+		}
+		select {
+		case c := <-hw.Controles():
+			if c.Tipo != host.LimparDesenhos {
+				t.Errorf("controle = %+v", c)
+			}
+		case <-time.After(time.Second):
+			t.Error("o X devia avisar o agente (LimparDesenhos)")
+		}
+		// depois do X, o clique seguinte volta a chegar ao aplicativo
+		guiLimpar()
+		usuario(miMove|miAbsolute, cx, cy)
+		usuario(miLeftDown, 0, 0)
+		usuario(miLeftUp, 0, 0)
+		evs = guiEsperar(func(e []guiEv) bool { return guiContar(e, 0x0202) >= 1 })
+		if guiContar(evs, 0x0201) != 1 || guiContar(evs, 0x0202) != 1 {
+			t.Errorf("depois do X o clique devia voltar a passar: down=%d up=%d", guiContar(evs, 0x0201), guiContar(evs, 0x0202))
+		}
+		drenar()
 	})
 
 	t.Run("recusas", func(t *testing.T) {

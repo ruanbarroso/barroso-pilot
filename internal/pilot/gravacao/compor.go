@@ -9,6 +9,7 @@ import (
 
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/captura"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/traco"
 )
 
 // As janelas do Pilot (overlay e painel) são excluídas da captura de tela de
@@ -285,27 +286,23 @@ func Compor(img *image.RGBA, e estadoQuadro) {
 	}
 
 	for _, m := range e.marcas {
-		switch m.Tipo {
-		case host.Circulo:
-			r := int(float64(m.X2)*k + 0.5)
-			anel(img, fx(m.X1), fy(m.Y1), r, esp+2, corPreto)
-			anel(img, fx(m.X1), fy(m.Y1), r, esp, corMarca)
-		case host.Caixa:
-			x0, y0, x1, y1 := fx(m.X1), fy(m.Y1), fx(m.X2), fy(m.Y2)
-			for _, s := range [][4]int{{x0, y0, x1, y0}, {x1, y0, x1, y1}, {x1, y1, x0, y1}, {x0, y1, x0, y0}} {
-				linha(img, s[0], s[1], s[2], s[3], esp+2, corPreto)
+		cor := corMarca
+		if m.Tipo == host.Tique {
+			cor = corVerde
+		}
+		ls := traco.Linhas(m)
+		for _, par := range []struct {
+			e int
+			c color.RGBA
+		}{{esp + 2, corPreto}, {esp, cor}} {
+			for _, l := range ls {
+				for i := 1; i < len(l); i++ {
+					linha(img, fx(l[i-1].X), fy(l[i-1].Y), fx(l[i].X), fy(l[i].Y), par.e, par.c)
+				}
 			}
-			for _, s := range [][4]int{{x0, y0, x1, y0}, {x1, y0, x1, y1}, {x1, y1, x0, y1}, {x0, y1, x0, y0}} {
-				linha(img, s[0], s[1], s[2], s[3], esp, corMarca)
-			}
-		case host.Seta:
-			x0, y0, x1, y1 := fx(m.X1), fy(m.Y1), fx(m.X2), fy(m.Y2)
-			linha(img, x0, y0, x1, y1, esp+2, corPreto)
-			linha(img, x0, y0, x1, y1, esp, corMarca)
-			disco(img, x1, y1, esp+3, corPreto)
-			disco(img, x1, y1, esp+1, corMarca)
-		case host.Texto:
-			etiqueta(img, fx(m.X1), fy(m.Y1), m.Texto, corBranco, corMarca, 1)
+		}
+		if x, y, ok := traco.Legenda(m); ok {
+			etiqueta(img, fx(x), fy(y), m.Texto, corMarca, corPreto, 1)
 		}
 	}
 

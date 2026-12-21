@@ -67,13 +67,13 @@ func Declaracoes() []map[string]any {
 		},
 		{
 			"name":        "draw",
-			"description": "Desenha por cima da tela: circle (centro x,y e raio r), box (x,y a x2,y2), arrow (de x,y para x2,y2) ou text (legenda em x,y). Fica até chamar clear.",
+			"description": "Desenha por cima da tela, com traço de caneta: circle (centro x,y e raio r), box (x,y a x2,y2), arrow (de x,y para x2,y2, a ponta no alvo), underline (risco de x,y a x2,y2 por baixo de um texto), check (tique verde em x,y com o item em text, para listas de passos) ou text (legenda em x,y). Fica na tela até clear, o usuário dizer \"limpa\" ou clicar no X dos desenhos.",
 			"parameters": obj([]string{"shape"}, map[string]any{
-				"shape": enum("forma", "circle", "box", "arrow", "text"),
+				"shape": enum("forma", "circle", "box", "arrow", "underline", "check", "text"),
 				"x":     num("coluna (0-1000)"), "y": num("linha (0-1000)"),
-				"x2": num("box/arrow: coluna final"), "y2": num("box/arrow: linha final"),
+				"x2": num("box/arrow/underline: coluna final"), "y2": num("box/arrow/underline: linha final"),
 				"r":    num("circle: raio na grade (padrão 40)"),
-				"text": txt("legenda"),
+				"text": txt("legenda, ou o item da lista em check"),
 			}),
 		},
 		{
@@ -110,7 +110,7 @@ const Instrucao = `Você é o Barroso Pilot, um copiloto de computador por voz. 
 
 Como agir
 - Comece assim que o pedido estiver claro, mesmo antes de ele terminar a frase. Mas se falta o alvo ("clique no botão..." sem dizer qual), espere ele terminar: agir em frase cortada é o erro mais comum. Se ainda houver dúvida entre dois alvos, pergunte em uma frase curta. Não narre antes de agir.
-- Se o usuário quer aprender ou perguntar "onde fica", use point e draw (círculo, caixa, seta, legenda) e não clique. Se pedir para você fazer, use act.
+- Se o usuário quer aprender ou perguntar "onde fica", use point e draw (círculo, seta, sublinhado, caixa, legenda; check para lista de passos) e não clique. Se pedir para você fazer, use act.
 - Coordenadas: grade 0-1000 sobre a tela inteira, origem no canto superior esquerdo. Mire o centro do controle.
 - Pedido com vários passos: em cada act preencha next com o alvo do clique seguinte (as mesmas palavras do what que virá). Isso deixa o passo seguinte quase imediato.
 - O Pilot também ouve o usuário e, quando o pedido é um clique simples e claro, clica sozinho no meio da frase. Se a resposta de um act trouxer "ja_feito": true, esse clique já foi dado: não repita, olhe a tela anexa e siga para o passo que ainda falta. Se a tela já mostra o efeito de um passo, não refaça o passo.

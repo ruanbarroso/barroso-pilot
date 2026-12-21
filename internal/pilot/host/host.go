@@ -46,10 +46,12 @@ type Tela interface {
 type TipoMarca int
 
 const (
-	Circulo TipoMarca = iota // centro (X1,Y1), raio em X2
-	Caixa                    // retângulo (X1,Y1)-(X2,Y2)
-	Seta                     // de (X1,Y1) para (X2,Y2)
-	Texto                    // legenda em (X1,Y1)
+	Circulo    TipoMarca = iota // centro (X1,Y1), raio em X2
+	Caixa                       // retângulo (X1,Y1)-(X2,Y2)
+	Seta                        // de (X1,Y1) para (X2,Y2)
+	Texto                       // legenda em (X1,Y1)
+	Sublinhado                  // risco de (X1,Y1) a (X2,Y2), por baixo de um texto
+	Tique                       // "certo" de checklist com o centro em (X1,Y1); Texto vai à direita
 )
 
 // Marca é uma anotação que fica na tela até Limpar.
@@ -101,6 +103,8 @@ const (
 	// Velocidade passa para a velocidade seguinte (Equilibrado, Rápido,
 	// Deliberado).
 	Velocidade
+	// LimparDesenhos: o usuário clicou no X que aparece sobre os desenhos.
+	LimparDesenhos
 )
 
 // Controle é um pedido vindo do painel.

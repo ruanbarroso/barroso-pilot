@@ -3,13 +3,13 @@
 package plataforma
 
 import (
-	"math"
 	"sync"
 	"time"
 	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/traco"
 )
 
 // overlayX11 desenha o cursor do Pilot, círculos, caixas, setas, legendas e a
@@ -94,7 +94,8 @@ var corEstado = map[host.Estado]uint{
 }
 
 const (
-	corMarca  = 0xFF2D55
+	corMarca  = 0x32D7FF // ciano dos desenhos
+	corTique  = 0x30D158 // verde do tique de checklist
 	corCursor = 0x9EFF00
 	corBranco = 0xFFFFFF
 	corPreto  = 0x141414
@@ -250,35 +251,24 @@ func (d *desenhoX11) traco(c uint, esp uint, f func(gc uintptr, dr uintptr)) {
 	d.linha(esp, c, f)
 }
 
+// marca desenha uma anotação com traço de mão (pacote traco): ciano, e verde
+// para o tique de checklist.
 func (d *desenhoX11) marca(m host.Marca) {
-	switch m.Tipo {
-	case host.Circulo:
-		r := m.X2
-		d.traco(corMarca, 4, func(gc, dr uintptr) {
-			x11p.drawArc(d.dpy, dr, gc, m.X1-r, m.Y1-r, uint(2*r), uint(2*r), 0, 360*64)
-		})
-	case host.Caixa:
-		x, y := min(m.X1, m.X2), min(m.Y1, m.Y2)
-		w, h := abs(m.X2-m.X1), abs(m.Y2-m.Y1)
-		d.traco(corMarca, 4, func(gc, dr uintptr) { x11p.drawRect(d.dpy, dr, gc, x, y, uint(w), uint(h)) })
-	case host.Seta:
-		ang := math.Atan2(float64(m.Y2-m.Y1), float64(m.X2-m.X1))
-		p := func(a float64) (int, int) {
-			return m.X2 - int(26*math.Cos(ang+a)), m.Y2 - int(26*math.Sin(ang+a))
+	cor := uint(corMarca)
+	if m.Tipo == host.Tique {
+		cor = corTique
+	}
+	for _, l := range traco.Linhas(m) {
+		for i := 1; i < len(l); i++ {
+			a, b := l[i-1], l[i]
+			d.traco(cor, 4, func(gc, dr uintptr) { x11p.drawLine(d.dpy, dr, gc, a.X, a.Y, b.X, b.Y) })
 		}
-		ax, ay := p(0.45)
-		bx, by := p(-0.45)
-		d.traco(corMarca, 5, func(gc, dr uintptr) {
-			x11p.drawLine(d.dpy, dr, gc, m.X1, m.Y1, m.X2, m.Y2)
-			x11p.drawLine(d.dpy, dr, gc, m.X2, m.Y2, ax, ay)
-			x11p.drawLine(d.dpy, dr, gc, m.X2, m.Y2, bx, by)
-		})
-	case host.Texto:
-		d.etiqueta(m.X1, m.Y1, m.Texto, corMarca, corBranco)
+	}
+	if x, y, ok := traco.Legenda(m); ok {
+		d.etiqueta(x, y, m.Texto, corMarca, corPreto)
 	}
 }
 
-// etiqueta é um retângulo de cor com texto.
 func (d *desenhoX11) etiqueta(x, y int, texto string, fundo, letra uint) {
 	b := latin1(texto)
 	if len(b) == 0 {

@@ -14,7 +14,7 @@ import (
 var (
 	corPreto    = color.RGBA{0, 0, 0, 255}
 	corBranco   = color.RGBA{255, 255, 255, 255}
-	corMarca    = color.RGBA{0xFF, 0x2D, 0x55, 255} // mesma cor das marcas do overlay
+	corMarca    = color.RGBA{0x32, 0xD7, 0xFF, 255} // ciano, a cor das marcas do overlay
 	corVermelho = color.RGBA{0xFF, 0x45, 0x3A, 255}
 	corPainel   = color.RGBA{0x1F, 0x20, 0x23, 255}
 	corTexto    = color.RGBA{0xF5, 0xF5, 0xF7, 255}

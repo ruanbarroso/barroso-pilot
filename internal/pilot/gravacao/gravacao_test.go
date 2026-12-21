@@ -349,9 +349,15 @@ func TestComporDesenhaCursorPainelEMarcas(t *testing.T) {
 	if p := pixel(img, 203, 160); p != corPreto {
 		t.Errorf("miolo do cursor do Pilot em (203,160): %v", p)
 	}
-	// marca: anel a 50 px do centro (500,250)
-	if p := pixel(img, 550, 250); p != corMarca {
-		t.Errorf("anel da marca em (550,250): %v", p)
+	// marca: traço de mão ciano a ~50 px do centro (500,250), em toda a volta
+	for _, dir := range [][2]int{{1, 0}, {0, 1}, {-1, 0}, {0, -1}} {
+		achou := false
+		for d := 42; d <= 58 && !achou; d++ {
+			achou = pixel(img, 500+dir[0]*d, 250+dir[1]*d) == corMarca
+		}
+		if !achou {
+			t.Errorf("sem traço ciano do círculo na direção %v", dir)
+		}
 	}
 	if p := pixel(img, 500, 250); p != cinza {
 		t.Errorf("o centro do círculo fica livre: %v", p)
@@ -575,5 +581,52 @@ func TestVideoComFFmpeg(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "frames.txt")); err == nil {
 		t.Error("a lista temporária do ffmpeg devia ser apagada")
+	}
+}
+
+func TestComporDesenhaSetaSublinhadoETique(t *testing.T) {
+	g := Novo(Opcoes{Raiz: t.TempDir(), Ligado: true})
+	cinza := color.RGBA{128, 128, 128, 255}
+	h, c := Envolver(&hostFalso{w: 1000, h: 500, cor: cinza}, g)
+	h.Marcar(host.Marca{Tipo: host.Seta, X1: 100, Y1: 400, X2: 400, Y2: 100})
+	h.Marcar(host.Marca{Tipo: host.Sublinhado, X1: 600, Y1: 200, X2: 900, Y2: 200})
+	h.Marcar(host.Marca{Tipo: host.Tique, X1: 700, Y1: 400, Texto: "Abrir o menu"})
+	img, _, _, _, err := c.Quadro(1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conta := func(x0, y0, x1, y1 int, cor color.RGBA) (n int) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if pixel(img, x, y) == cor {
+					n++
+				}
+			}
+		}
+		return
+	}
+	if p := pixel(img, 400, 100); p != corMarca {
+		t.Errorf("a ponta da seta chega no alvo (400,100): %v", p)
+	}
+	if n := conta(90, 90, 410, 410, corMarca); n < 800 {
+		t.Errorf("seta ciano: %d pixels", n)
+	}
+	if n := conta(600, 190, 900, 210, corMarca); n < 600 {
+		t.Errorf("sublinhado ciano: %d pixels", n)
+	}
+	if n := conta(680, 380, 720, 420, corVerde); n < 60 {
+		t.Errorf("tique verde: %d pixels", n)
+	}
+	if n := conta(680, 380, 716, 420, corMarca); n != 0 {
+		t.Errorf("o tique é verde, não ciano: %d pixels ciano", n)
+	}
+	// o item da lista fica à direita do tique
+	if n := conta(720, 385, 900, 415, corMarca); n < 40 {
+		t.Errorf("texto do item à direita do tique: %d pixels", n)
+	}
+	h.Limpar()
+	img, _, _, _, _ = c.Quadro(1000)
+	if n := conta(0, 0, 1000, 500, corMarca) + conta(0, 0, 1000, 500, corVerde); n != 0 {
+		t.Errorf("limpar devia apagar os desenhos: %d pixels", n)
 	}
 }

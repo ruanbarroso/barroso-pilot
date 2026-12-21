@@ -11,6 +11,7 @@ import (
 
 	"github.com/ebitengine/purego/objc"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/host"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/traco"
 )
 
 // overlayMac desenha o cursor do Pilot, marcas e a barra de controle numa
@@ -221,29 +222,19 @@ func (o *overlayMac) desenhar() {
 			raiz.Send(objc.RegisterName("addSublayer:"), l)
 		}
 	}
-	vermelho := o.cor(255, 59, 48, 0.95)
+	ciano, verde := o.cor(50, 215, 255, 0.97), o.cor(48, 209, 88, 0.97)
 	for _, m := range marcas {
-		switch m.Tipo {
-		case host.Circulo:
-			cx, cy := o.ponto(m.X1, m.Y1)
-			r := math.Max(float64(m.X2)/o.escala, 4)
-			l := o.camada("CALayer", macRect{macPoint{cx - r, cy - r}, macSize{2 * r, 2 * r}})
-			l.Send(objc.RegisterName("setCornerRadius:"), r)
-			l.Send(objc.RegisterName("setBorderWidth:"), 3.0)
-			l.Send(objc.RegisterName("setBorderColor:"), vermelho)
-			add(l)
-		case host.Caixa:
-			x1, y1 := o.ponto(m.X1, m.Y1)
-			x2, y2 := o.ponto(m.X2, m.Y2)
-			l := o.camada("CALayer", macRect{macPoint{math.Min(x1, x2), math.Min(y1, y2)}, macSize{math.Abs(x2 - x1), math.Abs(y2 - y1)}})
-			l.Send(objc.RegisterName("setBorderWidth:"), 3.0)
-			l.Send(objc.RegisterName("setBorderColor:"), vermelho)
-			add(l)
-		case host.Seta:
-			add(o.seta(m, vermelho))
-		case host.Texto:
-			x, y := o.ponto(m.X1, m.Y1)
-			add(o.legenda(macTruncar(m.Texto, 80), x, y, o.cor(255, 255, 255, 1), o.cor(0, 0, 0, 0.78), 14))
+		cor := ciano
+		if m.Tipo == host.Tique {
+			cor = verde
+		}
+		// traço de mão (pacote traco), igual ao dos outros sistemas
+		if ls := traco.Linhas(m); len(ls) > 0 {
+			add(o.tracos(ls, cor))
+		}
+		if x, y, ok := traco.Legenda(m); ok {
+			px, py := o.ponto(x, y)
+			add(o.legenda(macTruncar(m.Texto, 80), px, py, ciano, o.cor(0, 0, 0, 0.82), 14))
 		}
 	}
 	if cursor.vis {
@@ -261,19 +252,23 @@ func (o *overlayMac) desenhar() {
 	}
 }
 
-func (o *overlayMac) seta(m host.Marca, cor objc.ID) objc.ID {
-	x1, y1 := o.ponto(m.X1, m.Y1)
-	x2, y2 := o.ponto(m.X2, m.Y2)
+// tracos liga os pontos de cada linha numa camada só, com ponta e junção
+// redondas. Devolve 0 se o caminho não pôde ser criado.
+func (o *overlayMac) tracos(ls [][]traco.P, cor objc.ID) objc.ID {
 	path := hoPathCreate()
 	if path == 0 {
 		return 0
 	}
 	defer cfReleaseRef(path)
-	hoPathMove(path, 0, x1, y1)
-	hoPathLine(path, 0, x2, y2)
-	for _, p := range macPontasSeta(x1, y1, x2, y2, 16) {
-		hoPathMove(path, 0, x2, y2)
-		hoPathLine(path, 0, p[0], p[1])
+	for _, l := range ls {
+		for i, p := range l {
+			x, y := o.ponto(p.X, p.Y)
+			if i == 0 {
+				hoPathMove(path, 0, x, y)
+			} else {
+				hoPathLine(path, 0, x, y)
+			}
+		}
 	}
 	l := o.camada("CAShapeLayer", macRect{macPoint{0, 0}, macSize{o.wPt, o.hPt}})
 	l.Send(objc.RegisterName("setPath:"), objc.ID(path))

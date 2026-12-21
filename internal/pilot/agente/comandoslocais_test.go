@@ -323,3 +323,42 @@ func TestBotaoDeOndaEncerraASessao(t *testing.T) {
 		t.Fatalf("marco encerrou: %v", e)
 	}
 }
+
+func (h *hostFalso) marcadas() []host.Marca {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]host.Marca(nil), h.marcas...)
+}
+
+func TestDrawSublinhadoETique(t *testing.T) {
+	m := &marcos{}
+	h := &hostFalso{ev: make(chan host.Evento, 8)}
+	a := Novo(Config{Host: h, Modo: politica.Dirige, Evento: m.evento})
+	a.w, a.h = 1000, 1000
+	r := a.desenhar(sessao.Chamada{Nome: "draw", Args: map[string]any{"shape": "underline", "x": 100.0, "y": 200.0, "x2": 300.0, "y2": 200.0}})
+	if ok, _ := r["ok"].(bool); !ok {
+		t.Fatalf("underline: %v", r)
+	}
+	r = a.desenhar(sessao.Chamada{Nome: "draw", Args: map[string]any{"shape": "check", "x": 100.0, "y": 400.0, "text": "Abrir o menu"}})
+	if ok, _ := r["ok"].(bool); !ok {
+		t.Fatalf("check: %v", r)
+	}
+	ms := h.marcadas()
+	if len(ms) != 2 || ms[0].Tipo != host.Sublinhado || ms[0].X2 <= ms[0].X1 || ms[1].Tipo != host.Tique || ms[1].Texto != "Abrir o menu" {
+		t.Fatalf("marcas: %+v", ms)
+	}
+	if e := m.de("desenho"); len(e) != 2 || e[1]["forma"] != "check" {
+		t.Fatalf("marcos de desenho: %v", e)
+	}
+	if r := a.desenhar(sessao.Chamada{Nome: "draw", Args: map[string]any{"shape": "estrela"}}); r["ok"] != false {
+		t.Fatalf("forma desconhecida devia dar erro: %v", r)
+	}
+	// o X sobre os desenhos apaga tudo
+	a.tratarControle(context.Background(), host.Controle{Tipo: host.LimparDesenhos})
+	if h.limpezas() != 1 {
+		t.Fatal("o X devia apagar os desenhos")
+	}
+	if e := m.de("limpou"); len(e) != 1 || e[0]["origem"] != "x" {
+		t.Fatalf("marco limpou: %v", e)
+	}
+}

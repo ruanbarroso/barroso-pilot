@@ -119,7 +119,10 @@ func phHookTeclado(nCode int, wParam uintptr, k *kbdllhookstruct) uintptr {
 func phHookMouse(nCode int, wParam uintptr, m *phMouseLL) uintptr {
 	if nCode >= 0 && m != nil {
 		if e := phEntradaAtual.Load(); e != nil {
-			e.mouse(wParam, m)
+			if e.mouse(wParam, m) {
+				// Clique no X dos desenhos do Pilot: não chega ao aplicativo.
+				return 1
+			}
 		}
 	}
 	r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(m)))
@@ -191,12 +194,19 @@ func (e *phEntrada) tecla(w uintptr, k *kbdllhookstruct) {
 	e.emitir(host.Evento{Tipo: host.TeclaDesceu, Tecla: phNomeTecla(k.VkCode), X: int(e.px.Load()), Y: int(e.py.Load())})
 }
 
-func (e *phEntrada) mouse(w uintptr, m *phMouseLL) {
+// mouse trata um evento do hook. Devolve true quando o evento deve ser
+// engolido: é o clique no X que dispensa os desenhos do Pilot.
+func (e *phEntrada) mouse(w uintptr, m *phMouseLL) bool {
 	e.ultimo.Store(m.Time)
 	e.px.Store(m.Pt.X)
 	e.py.Store(m.Pt.Y)
 	if phNosso(m.Flags&phLlmhfInjected != 0, m.DwExtraInfo) {
-		return
+		return false
+	}
+	if o := phOverlayAtual.Load(); o != nil && (w == phWmMouseMove || w == phWmLButtonDown || w == phWmLButtonUp) {
+		if o.mouse(int(m.Pt.X), int(m.Pt.Y), w == phWmLButtonDown, w == phWmLButtonUp) {
+			return true
+		}
 	}
 	ev := host.Evento{X: int(m.Pt.X), Y: int(m.Pt.Y)}
 	noPainel := false
@@ -211,16 +221,17 @@ func (e *phEntrada) mouse(w uintptr, m *phMouseLL) {
 		if noPainel {
 			// Clique nos controles do próprio Pilot (Stop, mudo, arrastar):
 			// não é o usuário assumindo o mouse do aplicativo.
-			return
+			return false
 		}
 		ev.Tipo = host.BotaoDesceu
 	case phWmMouseWheel, phWmMouseHWheel:
 		ev.Tipo = host.Rolou
 		e.usuario.Add(1)
 	default:
-		return
+		return false
 	}
 	e.emitir(ev)
+	return false
 }
 
 // thread roda o laço de mensagens que mantém os hooks.

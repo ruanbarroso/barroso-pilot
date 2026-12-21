@@ -25,6 +25,7 @@ type hostFalso struct {
 	limpou  int      // chamadas a Limpar
 	titulos []string // chamadas a Titulo (host.PainelTitulo)
 	ritmos  []int    // chamadas a Ritmo (host.PainelRitmo)
+	marcas  []host.Marca
 }
 
 func (h *hostFalso) Titulo(t string) { h.mu.Lock(); h.titulos = append(h.titulos, t); h.mu.Unlock() }
@@ -73,7 +74,7 @@ func (h *hostFalso) Cursor(x, y int, vis bool) {
 	h.curs = append(h.curs, cursorVisto{x, y, vis, time.Now()})
 	h.mu.Unlock()
 }
-func (h *hostFalso) Marcar(host.Marca)             {}
+func (h *hostFalso) Marcar(m host.Marca)           { h.mu.Lock(); h.marcas = append(h.marcas, m); h.mu.Unlock() }
 func (h *hostFalso) Limpar()                       { h.mu.Lock(); h.limpou++; h.mu.Unlock() }
 func (h *hostFalso) Barra(e host.Estado, _ string) { h.mu.Lock(); h.barra = e; h.mu.Unlock() }
 func (h *hostFalso) Eventos() <-chan host.Evento   { return h.ev }

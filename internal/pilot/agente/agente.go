@@ -842,6 +842,10 @@ func (a *Agente) tratarControle(ctx context.Context, c host.Controle) {
 		a.Encerrar()
 	case host.Velocidade:
 		a.trocarVelocidade(proximaVelocidade(a.Velocidade()), "painel")
+	case host.LimparDesenhos:
+		// o X sobre os desenhos: o overlay já apagou; o resto (gravação) acompanha
+		a.c.Host.Limpar()
+		a.marco("limpou", map[string]any{"origem": "x"})
 	case host.Silenciar:
 		a.mudo.Store(c.Ligado)
 		a.pn.Silenciado(c.Ligado)
@@ -1077,9 +1081,14 @@ func (a *Agente) desenhar(c sessao.Chamada) map[string]any {
 		a.c.Host.Marcar(host.Marca{Tipo: host.Seta, X1: x, Y1: y, X2: x2, Y2: y2})
 	case "text":
 		a.c.Host.Marcar(host.Marca{Tipo: host.Texto, X1: x, Y1: y, Texto: str(c.Args, "text")})
+	case "underline":
+		a.c.Host.Marcar(host.Marca{Tipo: host.Sublinhado, X1: x, Y1: y, X2: x2, Y2: y2})
+	case "check":
+		a.c.Host.Marcar(host.Marca{Tipo: host.Tique, X1: x, Y1: y, Texto: str(c.Args, "text")})
 	default:
-		return map[string]any{"ok": false, "erro": "shape deve ser circle, box, arrow ou text"}
+		return map[string]any{"ok": false, "erro": "shape deve ser circle, box, arrow, underline, check ou text"}
 	}
+	a.marco("desenho", map[string]any{"forma": str(c.Args, "shape"), "x": x, "y": y})
 	return map[string]any{"ok": true}
 }
 
