@@ -109,6 +109,27 @@ func (h *HostWindows) Silenciado(mudo bool) {
 	}
 }
 
+// Gravando acende ou apaga o ponto vermelho de gravação do painel.
+func (h *HostWindows) Gravando(ligado bool) {
+	if p := h.ov.painel.Load(); p != nil {
+		p.Gravando(ligado)
+	}
+}
+
+// PosicaoPainel diz onde o painel está na tela, para a gravação desenhá-lo
+// nos quadros (a janela dele é excluída da captura).
+func (h *HostWindows) PosicaoPainel() (x, y, w, alt int, ok bool) {
+	p := h.ov.painel.Load()
+	if p == nil {
+		return 0, 0, 0, 0, false
+	}
+	rc, _, vis := p.Posicao()
+	if !vis || rc.R <= rc.L || rc.B <= rc.T {
+		return 0, 0, 0, 0, false
+	}
+	return int(rc.L), int(rc.T), int(rc.R - rc.L), int(rc.B - rc.T), true
+}
+
 // ---------------------------------------------------------------- contexto
 
 const (

@@ -90,3 +90,30 @@ func TestCarregarLeModoDoDisco(t *testing.T) {
 		t.Fatalf("got %+v", p)
 	}
 }
+
+func TestGravacaoLigadaPorPadraoEDesligavel(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("BARROSO_PILOT_HOME", d)
+	if !Carregar().GravarSessao() {
+		t.Fatal("sem config.json a gravação da sessão fica ligada")
+	}
+	arq := filepath.Join(d, "config.json")
+	if err := os.WriteFile(arq, []byte(`{"pilot_mode":"dirige"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !Carregar().GravarSessao() {
+		t.Fatal("config sem o campo: gravação ligada")
+	}
+	if err := os.WriteFile(arq, []byte(`{"session_recording":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if Carregar().GravarSessao() {
+		t.Fatal("session_recording=false desliga a gravação")
+	}
+	if err := os.WriteFile(arq, []byte(`{"session_recording":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !Carregar().GravarSessao() {
+		t.Fatal("session_recording=true liga a gravação")
+	}
+}

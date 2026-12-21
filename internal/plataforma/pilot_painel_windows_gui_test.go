@@ -271,6 +271,11 @@ func TestPainelVisual(t *testing.T) {
 	}
 	h.Barra(host.Ouvindo, "")
 	salvar("ouvindo")
+	p.Gravando(true)
+	salvar("gravando")
+	p.Gravando(false)
+	salvar("gravacao-desligada")
+	p.Gravando(true)
 	h.Barra(host.Agindo, "Abrindo calculadora")
 	salvar("trabalhando")
 	p.mu.Lock()

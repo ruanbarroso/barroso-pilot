@@ -38,6 +38,14 @@ type Preferencias struct {
 	Dicionario string `json:"dictionary"` // palavras-chave, uma por linha
 	ModoTrava  bool   `json:"latch_mode"` // true depois de dois toques rápidos
 	Modo       string `json:"pilot_mode"` // dirige (padrão, YOLO), cauteloso, guia ou simulacao
+	// Gravacao liga a gravação local da sessão do Pilot (linha do tempo,
+	// quadros e áudio em <home>/sessoes). Ausente = ligada; false desliga.
+	Gravacao *bool `json:"session_recording,omitempty"`
+}
+
+// GravarSessao diz se a sessão do Pilot deve ser gravada em disco (padrão: sim).
+func (p Preferencias) GravarSessao() bool {
+	return p.Gravacao == nil || *p.Gravacao
 }
 
 // Modelos fixos por backend. O free tier e a qualidade do Live Google foram
@@ -106,6 +114,7 @@ func Carregar() Preferencias {
 	}
 	p.Modo = disk.Modo
 	p.ModoTrava = disk.ModoTrava
+	p.Gravacao = disk.Gravacao
 	return p
 }
 

@@ -52,6 +52,8 @@ const (
 	phBtParar   = 3
 	phBtMin     = 4
 	phBtOrbe    = 5
+	phBtGravar  = 6
+	phBtTotal   = 7
 
 	phMaxTexto = 400 // runas no campo de texto
 )
@@ -103,8 +105,8 @@ type phLayoutPainel struct {
 	w, h  int
 	orbe  phRect
 	texto phRect
-	btn   [6]phRect
-	tem   [6]bool
+	btn   [phBtTotal]phRect
+	tem   [phBtTotal]bool
 	campo phRect
 }
 
@@ -117,6 +119,8 @@ type phPainel struct {
 	estado  host.Estado
 	texto   string
 	mudo    bool
+	grava   bool // a sessão está sendo gravada (ponto vermelho aceso)
+	gravTem bool // há gravador: o botão de gravação aparece
 	mini    bool
 	entrada bool
 	buf     []rune
@@ -298,6 +302,15 @@ func (p *phPainel) Silenciado(mudo bool) {
 	p.acordar()
 }
 
+// Gravando acende ou apaga o ponto vermelho de gravação. A primeira chamada
+// faz o botão aparecer: sem gravador o painel não mostra nada sobre gravação.
+func (p *phPainel) Gravando(ligado bool) {
+	p.mu.Lock()
+	p.grava, p.gravTem = ligado, true
+	p.mu.Unlock()
+	p.acordar()
+}
+
 func (p *phPainel) enviar(c host.Controle) {
 	select {
 	case p.ctl <- c:
@@ -377,6 +390,12 @@ func (p *phPainel) calcular(estado host.Estado, texto string, mini, entrada bool
 	add := func(i int) {
 		l.btn[i], l.tem[i] = phRect{int32(x), int32((alt - bw) / 2), int32(x + bw), int32((alt-bw)/2 + bw)}, true
 		x += bw + k(6)
+	}
+	p.mu.Lock()
+	gravTem := p.gravTem
+	p.mu.Unlock()
+	if gravTem {
+		add(phBtGravar)
 	}
 	add(phBtMic)
 	add(phBtTeclado)
@@ -477,6 +496,7 @@ func (p *phPainel) pintar(hwnd uintptr) {
 	}
 	p.mu.Lock()
 	estado, texto, mudo, mini, entrada := p.estado, p.texto, p.mudo, p.mini, p.entrada
+	grava := p.grava
 	buf := append([]rune(nil), p.buf...)
 	p.mu.Unlock()
 	l := p.lay
@@ -495,6 +515,10 @@ func (p *phPainel) pintar(hwnd uintptr) {
 	d.circulo(cx, cy, r, cor)
 	d.circulo(cx-k(3), cy-k(3), r*45/100, 0xC9F6FF)
 	if mini {
+		if grava {
+			// minimizado, o ponto vermelho fica no canto do orbe
+			d.circulo(int(l.orbe.R)-k(2), int(l.orbe.T)+k(2), k(4), phPnVermelho)
+		}
 		blit(hdc, p.dc, l.w, l.h)
 		return
 	}
@@ -515,6 +539,17 @@ func (p *phPainel) pintar(hwnd uintptr) {
 		return bx, by, int(rc.R-rc.L) / 2
 	}
 	pena := func(cor uint32, esp int, f func()) { d.com(cor, esp, -1, f) }
+	// gravação: ponto vermelho cheio gravando; anel apagado com a gravação desligada
+	if l.tem[phBtGravar] {
+		bx, by, _ := bt(phBtGravar, false)
+		if grava {
+			d.circulo(bx, by, k(6), phPnVermelho)
+		} else {
+			pena(phPnApagado, max(2, k(2)), func() {
+				procEllipse.Call(d.dc, uintptr(bx-k(6)), uintptr(by-k(6)), uintptr(bx+k(6)), uintptr(by+k(6)))
+			})
+		}
+	}
 	// mic
 	{
 		fundo := mudo
@@ -590,7 +625,7 @@ func (p *phPainel) acertar(x, y int) int {
 	p.mu.Lock()
 	mini := p.mini
 	p.mu.Unlock()
-	for i := phBtMic; i <= phBtOrbe; i++ {
+	for i := phBtMic; i < phBtTotal; i++ {
 		if !p.lay.tem[i] || (i == phBtOrbe) != mini {
 			continue
 		}
@@ -709,6 +744,12 @@ func (p *phPainel) clicou(hwnd uintptr, b int) {
 	case phBtParar:
 		p.mu.Unlock()
 		p.enviar(host.Controle{Tipo: host.Parar})
+		return
+	case phBtGravar:
+		// o ponto só muda quando o gravador confirmar (Gravando)
+		quer := !p.grava
+		p.mu.Unlock()
+		p.enviar(host.Controle{Tipo: host.Gravar, Ligado: quer})
 		return
 	case phBtMin:
 		p.mini, p.entrada = true, false
