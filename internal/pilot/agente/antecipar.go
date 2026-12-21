@@ -3,6 +3,7 @@ package agente
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/captura"
@@ -44,7 +45,16 @@ type antecipacao struct {
 	ultima   captura.Miniatura // última captura vista pelo laçoMapa
 	mapeando bool
 	mapaFim  time.Time         // quando o último pedido de mapa terminou
+	mapaIni  time.Time         // quando o último pedido de mapa saiu
 	tentou   captura.Miniatura // tela do último pedido (certo ou não)
+	// ger numera os pedidos de mapa: quando a tela troca com um pedido em
+	// curso, sai um pedido novo e a resposta do velho não mexe mais no estado.
+	ger        int
+	mapaPronto chan struct{} // fecha quando o pedido em curso termina
+	mapaCancel context.CancelFunc
+	// esp é a busca especulativa do alvo do PRÓXIMO passo (parâmetro next de
+	// act), disparada assim que a tela nova assenta.
+	esp *busca
 
 	seq   int    // muda a cada fala: resposta atrasada de fala antiga é descartada
 	texto string // texto parcial da fala em curso
@@ -66,7 +76,12 @@ const (
 	mapaFolgaOcioso  = 8 * time.Second
 	mapaParadoOcioso = 2 * time.Second
 	mapaTimeout      = 12 * time.Second
-	decisaoTimeout   = 4 * time.Second
+	// mapaTroca é a idade mínima de um pedido em curso para o laçoMapa
+	// trocá-lo por outro quando a tela muda sozinha: sem isso uma tela que
+	// pisca viraria um pedido por tique. (Tela que muda por ação do Pilot não
+	// espera: esperarTela pede na hora.)
+	mapaTroca      = 1500 * time.Millisecond
+	decisaoTimeout = 4 * time.Second
 )
 
 func (a *Agente) base() context.Context {
@@ -233,48 +248,83 @@ func (a *Agente) laçoMapa(ctx context.Context) {
 		if !captura.Mudou(an.tentou, mini) {
 			folga = mapaFolgaOcioso
 		}
-		pedir := !an.valido && !an.mapeando && agora.Sub(paradaDesde) >= parada-mapaTick/2 && agora.Sub(an.mapaFim) >= folga
-		if pedir {
-			an.mapeando, an.tentou = true, mini
-		}
+		// Pedido em curso para OUTRA tela não serve mais: troca, se já é velho.
+		troca := an.mapeando && captura.Mudou(an.tentou, mini) && agora.Sub(an.mapaIni) >= mapaTroca
+		pedir := !an.valido && (!an.mapeando || troca) && agora.Sub(paradaDesde) >= parada-mapaTick/2 && agora.Sub(an.mapaFim) >= folga
 		a.mu.Unlock()
 		if !pedir {
 			continue
 		}
 		jpg, err := captura.JPEG(captura.Reduzir(img, a.c.MaxLado), 70)
 		if err != nil {
-			a.mu.Lock()
-			a.ant.mapeando = false
-			a.mu.Unlock()
 			continue
 		}
-		a.wg.Add(1)
-		go func() {
-			defer a.wg.Done()
-			a.mapear(ctx, mini, jpg)
-		}()
+		a.pedirMapa(ctx, mini, jpg)
 	}
 }
 
-func (a *Agente) mapear(ctx context.Context, mini captura.Miniatura, jpg []byte) {
+// pedirMapa dispara agora o mapa da tela `mini` (jpg sem mira nem desenhos).
+// Não faz nada se já existe mapa ou pedido em curso para essa tela; um pedido
+// em curso para outra tela é cancelado, porque a resposta dele não serve mais.
+func (a *Agente) pedirMapa(ctx context.Context, mini captura.Miniatura, jpg []byte) {
+	if a.c.Mapear == nil || len(jpg) == 0 {
+		return
+	}
+	a.mu.Lock()
+	an := &a.ant
+	an.ultima = mini
+	if an.es != nil && !captura.Mudou(an.de, mini) {
+		an.valido = true
+		a.mu.Unlock()
+		return
+	}
+	an.valido = false
+	if an.mapeando && !captura.Mudou(an.tentou, mini) {
+		a.mu.Unlock()
+		return
+	}
+	if an.mapaCancel != nil {
+		an.mapaCancel()
+	}
 	cctx, cancel := context.WithTimeout(ctx, mapaTimeout)
+	an.ger++
+	g, pronto := an.ger, make(chan struct{})
+	an.mapeando, an.tentou, an.mapaIni, an.mapaPronto, an.mapaCancel = true, mini, time.Now(), pronto, cancel
+	a.mu.Unlock()
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		defer cancel()
+		defer close(pronto)
+		a.mapear(cctx, g, mini, jpg)
+	}()
+}
+
+func (a *Agente) mapear(ctx context.Context, g int, mini captura.Miniatura, jpg []byte) {
 	t0 := time.Now()
-	es, err := a.c.Mapear(cctx, jpg)
-	cancel()
+	es, err := a.c.Mapear(ctx, jpg)
 	ms := time.Since(t0).Milliseconds()
 	a.mu.Lock()
 	an := &a.ant
-	an.mapeando, an.mapaFim = false, time.Now()
-	if err == nil {
+	atual := g == an.ger
+	if atual {
+		an.mapeando, an.mapaFim, an.mapaCancel = false, time.Now(), nil
+	}
+	// Resposta de pedido trocado só vale se, por acaso, a tela voltou a ser a dele.
+	guarda := err == nil && (atual || !captura.Mudou(mini, an.ultima))
+	if guarda {
 		an.es, an.de = es, mini
 		an.valido = !captura.Mudou(mini, an.ultima)
 	}
 	valido, texto := an.valido, an.texto
 	a.mu.Unlock()
 	if err != nil {
-		if ctx.Err() == nil {
+		if atual && ctx.Err() == nil {
 			a.logf("mapa (%d ms): %v", ms, err)
 		}
+		return
+	}
+	if !guarda {
 		return
 	}
 	a.logf("mapa: %d elementos em %d ms (tela atual=%v)", len(es), ms, valido)
@@ -285,6 +335,17 @@ func (a *Agente) mapear(ctx context.Context, mini captura.Miniatura, jpg []byte)
 	if valido && texto != "" {
 		a.AoParcial(texto)
 	}
+}
+
+// mapaEmCurso devolve o canal que fecha quando o pedido de mapa DESTA tela
+// terminar, ou nil se não há pedido em curso para ela.
+func (a *Agente) mapaEmCurso(mini captura.Miniatura) <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.ant.mapeando || captura.Mudou(a.ant.tentou, mini) {
+		return nil
+	}
+	return a.ant.mapaPronto
 }
 
 // mapaDaTela devolve o mapa se ele descreve a tela da miniatura dada.
@@ -308,33 +369,15 @@ func (a *Agente) mapaDaTela(mini captura.Miniatura) []mapa.Elemento {
 //
 // A coordenada sozinha não basta: o modelo ao vivo erra cards vizinhos.
 func (a *Agente) alvoNoMapa(ctx context.Context, mini captura.Miniatura, alvo string, gx, gy float64) (x, y int, origem string, ok bool) {
+	if x, y, origem, ok = a.alvoNoMapaLocal(mini, alvo, gx, gy); ok {
+		return x, y, origem, true
+	}
 	es := a.mapaDaTela(mini)
-	if es == nil {
+	if es == nil || a.c.Decidir == nil || gx < 0 || gy < 0 {
 		return 0, 0, "", false
 	}
-	px := func(i int) (int, int) {
-		cx, cy := es[i].Centro()
-		return ferramentas.Pixel(cx, a.w), ferramentas.Pixel(cy, a.h)
-	}
-	if i, ok := mapa.Descreve(alvo, es); ok {
-		x, y = px(i)
-		return x, y, "descrição", true
-	}
-	sob, temSob := -1, false
-	if gx >= 0 && gy >= 0 {
-		sob, temSob = mapa.Em(es, gx, gy, 4)
-	}
+	sob, temSob := mapa.Em(es, gx, gy, 4)
 	if !temSob {
-		return 0, 0, "", false
-	}
-	a.mu.Lock()
-	falado, recente := a.ant.idx, time.Since(a.ant.em) < 15*time.Second
-	a.mu.Unlock()
-	if recente && falado == sob {
-		x, y = px(sob)
-		return x, y, "fala + coordenada", true
-	}
-	if a.c.Decidir == nil {
 		return 0, 0, "", false
 	}
 	cctx, cancel := context.WithTimeout(ctx, decisaoTimeout)
@@ -345,6 +388,136 @@ func (a *Agente) alvoNoMapa(ctx context.Context, mini captura.Miniatura, alvo st
 		a.logf("mapa: decisão para %q deu %d em %d ms (sob a coordenada: %d; erro: %v)", alvo, i, time.Since(t0).Milliseconds(), sob, err)
 		return 0, 0, "", false
 	}
-	x, y = px(sob)
+	x, y = a.pxElemento(es[sob])
 	return x, y, fmt.Sprintf("decisão em %d ms + coordenada", time.Since(t0).Milliseconds()), true
+}
+
+// alvoNoMapaLocal é a parte de alvoNoMapa que não chama modelo nenhum
+// (microssegundos): as duas primeiras evidências.
+func (a *Agente) alvoNoMapaLocal(mini captura.Miniatura, alvo string, gx, gy float64) (x, y int, origem string, ok bool) {
+	es := a.mapaDaTela(mini)
+	if es == nil {
+		return 0, 0, "", false
+	}
+	if i, ok := mapa.Descreve(alvo, es); ok {
+		x, y = a.pxElemento(es[i])
+		return x, y, "descrição", true
+	}
+	if gx < 0 || gy < 0 {
+		return 0, 0, "", false
+	}
+	sob, temSob := mapa.Em(es, gx, gy, 4)
+	if !temSob {
+		return 0, 0, "", false
+	}
+	a.mu.Lock()
+	falado, recente := a.ant.idx, time.Since(a.ant.em) < 15*time.Second
+	a.mu.Unlock()
+	if recente && falado == sob {
+		x, y = a.pxElemento(es[sob])
+		return x, y, "fala + coordenada", true
+	}
+	return 0, 0, "", false
+}
+
+func (a *Agente) pxElemento(e mapa.Elemento) (int, int) {
+	cx, cy := e.Centro()
+	return ferramentas.Pixel(cx, a.w), ferramentas.Pixel(cy, a.h)
+}
+
+// busca é uma procura de alvo pelo localizador de visão disparada ANTES de o
+// modelo ao vivo pedir o clique. Os campos de resultado só valem depois que
+// `pronto` fecha.
+type busca struct {
+	alvo   string
+	de     captura.Miniatura // a tela em que a procura foi feita
+	pronto chan struct{}
+	cancel context.CancelFunc
+	ini    time.Time
+
+	gx, gy float64 // grade 0-1000
+	ok     bool    // false = o localizador diz que o alvo não está na tela
+	err    error
+	ms     int64
+}
+
+const buscaTimeout = 15 * time.Second
+
+// especular começa a procurar o alvo do PRÓXIMO passo (parâmetro next de act)
+// na tela que acabou de assentar, em paralelo ao raciocínio do modelo ao vivo
+// (medido: 1,0 a 1,7 s entre a resposta de uma ação e o pedido da seguinte, o
+// mesmo que o localizador leva). Quando o pedido do clique chega, a posição
+// já está pronta ou quase. O cursor do Pilot já vai para lá; o clique
+// continua esperando o modelo ao vivo pedir.
+func (a *Agente) especular(mini captura.Miniatura, jpg []byte, alvo string) {
+	alvo = strings.TrimSpace(alvo)
+	if alvo == "" || len(jpg) == 0 {
+		return
+	}
+	// O mapa pronto resolve sem visão.
+	if x, y, _, ok := a.alvoNoMapaLocal(mini, alvo, -1, -1); ok {
+		a.cursorProximo(nil, x, y, alvo, "mapa", 0)
+		return
+	}
+	if a.c.Localizar == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.base(), buscaTimeout)
+	b := &busca{alvo: alvo, de: mini, pronto: make(chan struct{}), cancel: cancel, ini: time.Now()}
+	a.mu.Lock()
+	if v := a.ant.esp; v != nil {
+		v.cancel() // só uma procura especulativa por vez
+	}
+	a.ant.esp = b
+	fala := a.fala.String()
+	a.mu.Unlock()
+	if len(fala) > 200 {
+		fala = fala[len(fala)-200:]
+	}
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		defer cancel()
+		b.gx, b.gy, b.ok, b.err = a.c.Localizar(ctx, jpg, alvo, strings.TrimSpace(fala))
+		b.ms = time.Since(b.ini).Milliseconds()
+		close(b.pronto)
+		if b.err != nil {
+			if ctx.Err() == nil {
+				a.logf("especulativo %q (%d ms): %v", alvo, b.ms, b.err)
+			}
+			return
+		}
+		a.logf("especulativo %q em %d ms: achou=%v", alvo, b.ms, b.ok)
+		if b.ok {
+			a.cursorProximo(b, ferramentas.Pixel(b.gx, a.w), ferramentas.Pixel(b.gy, a.h), alvo, "localizador", b.ms)
+		}
+	}()
+}
+
+// cursorProximo leva o cursor do Pilot ao alvo previsto do próximo passo, se
+// nenhuma ferramenta está em curso, o usuário não assumiu o controle e (para
+// procura especulativa) ela ainda é a mais nova.
+func (a *Agente) cursorProximo(b *busca, x, y int, alvo, origem string, ms int64) {
+	a.mu.Lock()
+	vale := !a.pausado && (b == nil || a.ant.esp == b)
+	a.mu.Unlock()
+	if !vale || (b != nil && a.ocupa.Load()) {
+		return
+	}
+	a.c.Host.Cursor(x, y, true)
+	if a.evento != nil {
+		a.evento("cursor_proximo", map[string]any{"alvo": alvo, "origem": origem, "ms": ms, "x": x, "y": y})
+	}
+}
+
+// especulado devolve a procura especulativa que serve para este alvo nesta
+// tela, ou nil.
+func (a *Agente) especulado(mini captura.Miniatura, alvo string) *busca {
+	a.mu.Lock()
+	b := a.ant.esp
+	a.mu.Unlock()
+	if b == nil || !mapa.MesmoAlvo(b.alvo, alvo) || captura.Mudou(b.de, mini) {
+		return nil
+	}
+	return b
 }

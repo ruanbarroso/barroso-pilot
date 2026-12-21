@@ -7,6 +7,7 @@ package agente
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"math"
 	"strconv"
@@ -1091,8 +1092,15 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 		mx, my = x, y
 	}
 	te := time.Now()
-	mudou := a.esperarTela(ctx, antes, mx, my)
+	mudou, nova, limpo := a.esperarTela(ctx, antes, mx, my)
 	a.logf("esperarTela levou %dms (mudou=%v)", time.Since(te).Milliseconds(), mudou)
+	if limpo != nil && ctx.Err() == nil {
+		// A tela nova assentou: pede o mapa dela já (sem esperar o tique do
+		// laçoMapa) e começa a procurar o alvo do próximo passo, se o modelo
+		// disse qual é. Os dois correm enquanto o modelo ao vivo olha a tela.
+		a.pedirMapa(a.base(), nova, limpo)
+		a.especular(nova, limpo, str(c.Args, "next"))
+	}
 	a.mu.Lock()
 	pausado = a.pausado
 	a.mu.Unlock()
@@ -1138,29 +1146,83 @@ func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]a
 	if a.c.Localizar == nil {
 		return ""
 	}
+	usar := func(gx, gy float64, origem string, ms int64) {
+		nx, ny := ferramentas.Pixel(gx, a.w), ferramentas.Pixel(gy, a.h)
+		a.logf("localizar %q (%s, %d ms): modelo (%d,%d) -> (%d,%d)", alvo, origem, ms, *x, *y, nx, ny)
+		if a.evento != nil {
+			a.evento("alvo", map[string]any{"alvo": alvo, "origem": origem, "ms": ms, "x": nx, "y": ny})
+		}
+		*x, *y = nx, ny
+	}
+	naoVisivel := "o alvo \"" + alvo + "\" não está visível na tela. Não clique às cegas: diga ao usuário que não achou ou role/navegue até ele."
+	// Depois a procura especulativa: o modelo avisou no passo anterior (next)
+	// que este seria o alvo, e ela já está pronta ou a caminho.
+	if b := a.especulado(mini, alvo); b != nil {
+		select {
+		case <-b.pronto:
+		case <-ctx.Done():
+			return ""
+		}
+		espera := time.Since(tm).Milliseconds()
+		if b.err == nil {
+			a.logf("localizador especulativo: pronto em %dms, esperou %dms", b.ms, espera)
+			if !b.ok {
+				return naoVisivel
+			}
+			usar(b.gx, b.gy, "especulativo", espera)
+			return ""
+		}
+	}
 	a.mu.Lock()
 	fala := a.fala.String()
 	a.mu.Unlock()
 	if len(fala) > 200 {
 		fala = fala[len(fala)-200:]
 	}
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, buscaTimeout)
 	defer cancel()
 	t0 := time.Now()
-	gx, gy, ok, err := a.c.Localizar(cctx, jpg, alvo, strings.TrimSpace(fala))
-	a.logf("localizador levou %dms", time.Since(t0).Milliseconds())
-	if err != nil {
-		a.logf("localizar %q: %v (mantém a coordenada do modelo)", alvo, err)
-		return ""
+	type achou struct {
+		gx, gy float64
+		ok     bool
+		err    error
 	}
-	if !ok {
-		a.logf("localizar %q: alvo não está na tela", alvo)
-		return "o alvo \"" + alvo + "\" não está visível na tela. Não clique às cegas: diga ao usuário que não achou ou role/navegue até ele."
+	res := make(chan achou, 1)
+	go func() {
+		gx, gy, ok, err := a.c.Localizar(cctx, jpg, alvo, strings.TrimSpace(fala))
+		res <- achou{gx, gy, ok, err}
+	}()
+	// Corrida com o mapa desta tela, se ele está a caminho: fica com o
+	// primeiro que resolver.
+	mapaCh := a.mapaEmCurso(mini)
+	for {
+		select {
+		case <-mapaCh:
+			mapaCh = nil
+			if nx, ny, origem, ok := a.alvoNoMapaLocal(mini, alvo, numero(args, "x", -1), numero(args, "y", -1)); ok {
+				ms := time.Since(t0).Milliseconds()
+				a.logf("alvo %q pelo mapa que chegou durante a procura (%s) em %dms: modelo (%d,%d) -> (%d,%d)", alvo, origem, ms, *x, *y, nx, ny)
+				if a.evento != nil {
+					a.evento("alvo", map[string]any{"alvo": alvo, "origem": "mapa: " + origem, "ms": ms, "x": nx, "y": ny})
+				}
+				*x, *y = nx, ny
+				return ""
+			}
+		case r := <-res:
+			ms := time.Since(t0).Milliseconds()
+			a.logf("localizador levou %dms", ms)
+			if r.err != nil {
+				a.logf("localizar %q: %v (mantém a coordenada do modelo)", alvo, r.err)
+				return ""
+			}
+			if !r.ok {
+				a.logf("localizar %q: alvo não está na tela", alvo)
+				return naoVisivel
+			}
+			usar(r.gx, r.gy, "localizador", ms)
+			return ""
+		}
 	}
-	nx, ny := ferramentas.Pixel(gx, a.w), ferramentas.Pixel(gy, a.h)
-	a.logf("localizar %q: modelo (%d,%d) -> localizador (%d,%d)", alvo, *x, *y, nx, ny)
-	*x, *y = nx, ny
-	return ""
 }
 
 const (
@@ -1293,43 +1355,74 @@ func clamp(v, m int) int {
 	return v
 }
 
-// esperarTela espera a tela mudar depois da ação (até 1,5 s), deixa assentar
-// e guarda o quadro novo para ir junto da resposta ao modelo.
-func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura, mx, my int) bool {
+// Tempos de esperarTela. Antes: sondagem de 100 ms com um JPEG por sondagem,
+// 150 ms fixos para assentar e 500 ms sem mudança; medido 330 a 370 ms quando
+// a tela muda e 550 a 620 ms quando não muda, em todo clique.
+const (
+	telaTick       = 50 * time.Millisecond   // intervalo entre capturas
+	telaAssenta    = 80 * time.Millisecond   // duas capturas iguais com esta distância = assentou
+	telaAssentaMax = 600 * time.Millisecond  // animação longa: não espera mais que isto
+	telaSemMudanca = 400 * time.Millisecond  // nada mudou: devolve, o modelo decide
+	telaMax        = 1500 * time.Millisecond // teto de tudo
+)
+
+// esperarTela espera a tela mudar depois da ação, deixa assentar (duas
+// capturas seguidas iguais) e guarda o quadro novo para ir junto da resposta
+// ao modelo. Devolve também a miniatura e o JPEG LIMPO (sem a mira) da tela
+// assentada, que servem para o mapa e para a procura especulativa.
+func (a *Agente) esperarTela(ctx context.Context, antes captura.Miniatura, mx, my int) (mudou bool, mini captura.Miniatura, limpo []byte) {
 	inicio := time.Now()
-	mudou := false
-	var mini captura.Miniatura
-	var jpg []byte
-	for time.Since(inicio) < 1500*time.Millisecond && ctx.Err() == nil {
+	dorme := func(d time.Duration) bool {
 		select {
 		case <-ctx.Done():
-		case <-time.After(100 * time.Millisecond):
+			return false
+		case <-time.After(d):
+			return true
 		}
-		m, j, err := a.capturarMira(mx, my)
+	}
+	var img *image.RGBA
+	for time.Since(inicio) < telaMax && dorme(telaTick) {
+		im, err := a.c.Host.Capturar()
 		if err != nil {
 			continue
 		}
-		mini, jpg = m, j
-		if captura.Mudou(antes, m) {
+		img, mini = im, captura.NovaMiniatura(im)
+		if captura.Mudou(antes, mini) {
 			mudou = true
-			select {
-			case <-time.After(150 * time.Millisecond): // deixa a animação assentar
-			case <-ctx.Done():
-			}
-			if m2, j2, err := a.capturarMira(mx, my); err == nil {
-				mini, jpg = m2, j2
+			for fim := time.Now().Add(telaAssentaMax); time.Now().Before(fim) && dorme(telaAssenta); {
+				im2, err := a.c.Host.Capturar()
+				if err != nil {
+					break
+				}
+				m2 := captura.NovaMiniatura(im2)
+				parou := !captura.Mudou(mini, m2)
+				img, mini = im2, m2
+				if parou {
+					break
+				}
 			}
 			break
 		}
-		if time.Since(inicio) >= 500*time.Millisecond {
-			// nada mudou em 500 ms: devolve já, o modelo decide
+		if time.Since(inicio) >= telaSemMudanca {
 			break
 		}
 	}
-	if jpg != nil {
-		a.entregarQuadro(mini, jpg)
+	if img == nil {
+		return mudou, mini, nil
 	}
-	return mudou
+	// Só agora o JPEG: codificar a cada sondagem custava mais que a sondagem.
+	limpo, err := captura.JPEG(captura.Reduzir(img, a.c.MaxLado), 70)
+	if err != nil {
+		return mudou, mini, nil
+	}
+	jpg := limpo
+	if mx >= 0 && my >= 0 {
+		if j, err := captura.JPEG(captura.Reduzir(captura.Mira(img, mx, my), a.c.MaxLado), 70); err == nil {
+			jpg = j
+		}
+	}
+	a.entregarQuadro(mini, jpg)
+	return mudou, mini, limpo
 }
 
 // confirmar mostra o pedido na barra e espera sim (fala ou Enter) ou não

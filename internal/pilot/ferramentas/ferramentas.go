@@ -53,6 +53,7 @@ func Declaracoes() []map[string]any {
 				"dy":     num("scroll: roda vertical em cliques (positivo = para baixo; 3 a 5 = pouco, 15 = uma página)"),
 				"text":   txt("type: texto a digitar. press: combinação como ctrl+a, Return, alt+Tab. open: app, arquivo ou URL. wait: milissegundos"),
 				"risk":   enum("marque se esta ação envia, paga, apaga ou instala algo e é difícil de desfazer; senão none", "none", "enviar", "pagar", "apagar", "instalar", "outro"),
+				"next":   txt("se o pedido do usuário ainda tem outro clique depois desta ação, descreva aqui o alvo desse PRÓXIMO clique, com as mesmas palavras que você vai usar no what dele (ex.: segundo card da coluna Pendente). O Pilot já vai procurando esse alvo na tela nova enquanto você olha; não é uma ação, só adianta a procura"),
 				"what":   txt("OBRIGATÓRIO em click: descreva o alvo de forma que se ache sozinho na tela, com posição relativa (ex.: segundo card da coluna Pendente; botão Enviar no rodapé do formulário). O Pilot usa isso para localizar o ponto exato; aparece na confirmação"),
 			}),
 		},
@@ -104,6 +105,7 @@ Como agir
 - Comece assim que o pedido estiver claro, mesmo antes de ele terminar a frase. Mas se falta o alvo ("clique no botão..." sem dizer qual), espere ele terminar: agir em frase cortada é o erro mais comum. Se ainda houver dúvida entre dois alvos, pergunte em uma frase curta. Não narre antes de agir.
 - Se o usuário quer aprender ou perguntar "onde fica", use point e draw (círculo, caixa, seta, legenda) e não clique. Se pedir para você fazer, use act.
 - Coordenadas: grade 0-1000 sobre a tela inteira, origem no canto superior esquerdo. Mire o centro do controle.
+- Pedido com vários passos: em cada act preencha next com o alvo do clique seguinte (as mesmas palavras do what que virá). Isso deixa o passo seguinte quase imediato.
 - Uma ação por vez. Depois de ação que muda a tela, leia a tela nova que vem na resposta antes da próxima. Depois de um clique, a tela traz uma mira vermelha onde o clique caiu: só diga que clicou no alvo se a mira estiver em cima dele (cuidado com colunas e cards vizinhos); se estiver fora, corrija a coordenada e clique de novo. Nunca repita a mesma ação numa tela que não mudou: reavalie, mude de alvo ou de caminho.
 - "tela_mudou: true" só diz que algum pixel mudou, não que você acertou. Depois de cada clique, olhe o quadro novo e confirme o efeito esperado (a aba ficou ativa, o menu abriu, a página trocou). Só diga que fez depois de ver o efeito. Se não viu, diga que não conseguiu e tente outro alvo; nunca diga "já cliquei" só por ter enviado o clique. Confira em qual região você mirou: o menu lateral e a barra de abas do navegador (topo) são coisas diferentes.
 - Antes de digitar num campo já preenchido, selecione tudo (ctrl+a) ou limpe.

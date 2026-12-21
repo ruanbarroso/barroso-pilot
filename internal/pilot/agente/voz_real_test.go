@@ -352,7 +352,7 @@ func TestRealVoz(t *testing.T) {
 			}
 			mu.Lock()
 			for _, e := range evs {
-				if e.tipo == "cursor_antecipado" || e.tipo == "alvo" || e.tipo == "mapa" {
+				if e.tipo == "cursor_antecipado" || e.tipo == "cursor_proximo" || e.tipo == "alvo" || e.tipo == "mapa" {
 					fmt.Fprintf(&sb, "\n   %6d ms  %s %v", e.em.Sub(t0).Milliseconds(), e.tipo, e.dados)
 				}
 			}
@@ -362,7 +362,7 @@ func TestRealVoz(t *testing.T) {
 				}
 			} else {
 				for _, l := range logs {
-					if strings.Contains(l.txt, "ouvi:") || strings.Contains(l.txt, "tempos act") || strings.Contains(l.txt, "localizador levou") || strings.Contains(l.txt, "esperarTela") {
+					if strings.Contains(l.txt, "ouvi:") || strings.Contains(l.txt, "tempos act") || strings.Contains(l.txt, "localizador levou") || strings.Contains(l.txt, "especulativo") || strings.Contains(l.txt, "esperarTela") {
 						fmt.Fprintf(&sb, "\n   %6d ms  %s", l.em.Sub(t0).Milliseconds(), l.txt)
 					}
 				}

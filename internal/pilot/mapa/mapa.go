@@ -8,6 +8,7 @@ package mapa
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -404,6 +405,107 @@ func Descreve(desc string, es []Elemento) (int, bool) {
 		return 0, false
 	}
 	return ac.Indice, true
+}
+
+// ligam são as palavras que só ligam a frase e não mudam de qual alvo se fala.
+// É uma lista bem mais curta que `vazias`: "outro" e "não" ficam de fora
+// porque "o outro Salvar" não é "o Salvar".
+var ligam = map[string]bool{
+	"a": true, "o": true, "as": true, "os": true, "de": true, "da": true, "do": true, "das": true,
+	"dos": true, "em": true, "no": true, "na": true, "nos": true, "nas": true, "um": true,
+	"uma": true, "que": true, "e": true, "the": true, "in": true, "on": true, "of": true, "at": true,
+}
+
+// Chave reduz uma descrição de alvo às palavras que a identificam, em ordem
+// alfabética, sem as palavras de ligação nem as que só dizem o tipo ("botão",
+// "ticket", "card") e com os ordinais normalizados ("2º", "segundo" e
+// "segunda" viram "#2"). Duas descrições com a mesma chave falam do mesmo
+// alvo: serve para reconhecer que o alvo pedido agora é o que já foi
+// procurado antes, mesmo que o modelo tenha trocado "ticket" por "card".
+// Descrição feita só de palavras de tipo ("o botão") mantém essas palavras.
+func Chave(desc string) string {
+	monta := func(semTipo bool) []string {
+		visto := map[string]bool{}
+		var ps []string
+		for _, p := range Palavras(desc) {
+			if n, ok := ordinalDe(p); ok {
+				p = "#" + strconv.Itoa(n)
+			} else if ligam[p] || (semTipo && genericas[p]) {
+				continue
+			}
+			if !visto[p] {
+				visto[p] = true
+				ps = append(ps, p)
+			}
+		}
+		return ps
+	}
+	ps := monta(true)
+	if len(ps) == 0 {
+		ps = monta(false)
+	}
+	sort.Strings(ps)
+	return strings.Join(ps, " ")
+}
+
+// mudamAlvo são as palavras que, a mais numa descrição, apontam para OUTRO
+// elemento e não para o mesmo com mais detalhe.
+var mudamAlvo = map[string]bool{
+	"outro": true, "outra": true, "outros": true, "outras": true, "nao": true, "não": true,
+	"proximo": true, "próximo": true, "proxima": true, "próxima": true, "seguinte": true,
+	"anterior": true, "abaixo": true, "acima": true, "depois": true, "antes": true,
+	"other": true, "next": true, "previous": true, "not": true, "como": true, "tudo": true,
+	"todos": true, "todas": true, "novo": true, "nova": true, "as": true,
+}
+
+// MesmoAlvo diz se `pedido` (o alvo que o modelo pede agora) é o alvo que já
+// foi procurado com a descrição `procurado`. Vale quando as chaves são iguais
+// ou quando a procura foi feita com uma descrição MAIS detalhada que contém
+// todas as palavras do pedido ("campo nome dentro do ticket" serve para
+// "campo Nome"). O contrário não vale: pedido com palavra que a procura não
+// tinha ("Salvar como" depois de procurar "Salvar") pode ser outro elemento.
+// Detalhe a mais que é ordinal ou palavra de mudamAlvo também não vale.
+func MesmoAlvo(procurado, pedido string) bool {
+	kp, kq := Chave(procurado), Chave(pedido)
+	if kp == "" || kq == "" {
+		return false
+	}
+	if kp == kq {
+		return true
+	}
+	tem := map[string]bool{}
+	for _, p := range strings.Fields(kp) {
+		tem[p] = true
+	}
+	doPedido := map[string]bool{}
+	for _, p := range strings.Fields(kq) {
+		if !tem[p] {
+			return false
+		}
+		doPedido[p] = true
+	}
+	for p := range tem {
+		if !doPedido[p] && (mudamAlvo[p] || strings.HasPrefix(p, "#")) {
+			return false
+		}
+	}
+	return true
+}
+
+// ordinalDe entende "segundo", "última", "2º", "2ª", "2o" e "2a". Número
+// solto não é ordinal: "ticket 2" pode ser o número do ticket.
+func ordinalDe(p string) (int, bool) {
+	if n, ok := ordinais[p]; ok {
+		return n, true
+	}
+	for _, s := range []string{"º", "ª", "o", "a"} {
+		if d, ok := strings.CutSuffix(p, s); ok && d != "" {
+			if n, err := strconv.Atoi(d); err == nil && n > 0 {
+				return n, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // Lista escreve os elementos um por linha, numerados a partir de 0, para um

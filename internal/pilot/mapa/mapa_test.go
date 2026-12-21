@@ -189,3 +189,56 @@ func TestDescreveExigeADescricaoInteira(t *testing.T) {
 		}
 	}
 }
+
+func TestChaveReconheceOMesmoAlvoComOutrasPalavras(t *testing.T) {
+	iguais := [][2]string{
+		{"o 2º ticket da coluna Pendente", "segundo card da coluna Pendente"},
+		{"botão Salvar", "o botão Salvar"},
+		{"campo Nome", "o campo de entrada Nome"},
+		{"a aba Tickets", "aba Tickets"},
+	}
+	for _, p := range iguais {
+		if a, b := Chave(p[0]), Chave(p[1]); a != b || a == "" {
+			t.Errorf("%q e %q deviam ter a mesma chave: %q != %q", p[0], p[1], a, b)
+		}
+	}
+	diferentes := [][2]string{
+		{"segundo ticket da coluna Pendente", "terceiro ticket da coluna Pendente"},
+		{"segundo ticket da coluna Pendente", "segundo ticket da coluna Aberto"},
+		{"botão Salvar", "botão Salvar como"},
+		{"o Salvar", "o outro Salvar"},
+		{"ticket 2", "segundo ticket"},
+	}
+	for _, p := range diferentes {
+		if a, b := Chave(p[0]), Chave(p[1]); a == b {
+			t.Errorf("%q e %q não são o mesmo alvo, mas a chave é %q nos dois", p[0], p[1], a)
+		}
+	}
+	// Descrição só com palavras de tipo não vira chave vazia.
+	if Chave("o botão") == "" || Chave("o botão") == Chave("o campo") {
+		t.Errorf("descrição só de tipo: %q e %q", Chave("o botão"), Chave("o campo"))
+	}
+}
+
+func TestMesmoAlvo(t *testing.T) {
+	casos := []struct {
+		procurado, pedido string
+		quer              bool
+	}{
+		{"segundo card da coluna Pendente", "o 2º ticket da coluna Pendente", true},
+		{"campo nome dentro do ticket", "campo Nome", true},
+		{"botão Salvar no rodapé do formulário", "botão Salvar", true},
+		{"botão Salvar", "botão Salvar como", false},
+		{"botão Salvar como", "botão Salvar", false},
+		{"o outro botão Salvar", "botão Salvar", false},
+		{"segundo ticket da coluna Pendente", "ticket da coluna Pendente", false},
+		{"segundo ticket da coluna Pendente", "terceiro ticket da coluna Pendente", false},
+		{"botão Salvar", "botão Cancelar", false},
+		{"", "botão Salvar", false},
+	}
+	for _, c := range casos {
+		if got := MesmoAlvo(c.procurado, c.pedido); got != c.quer {
+			t.Errorf("MesmoAlvo(%q, %q) = %v, queria %v", c.procurado, c.pedido, got, c.quer)
+		}
+	}
+}
