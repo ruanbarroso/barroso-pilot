@@ -259,3 +259,28 @@ func TestCliqueFicaComOMapaSeEleChegaAntesDoLocalizador(t *testing.T) {
 	}
 	a.wg.Wait()
 }
+
+// No modo padrão (YOLO) uma ação marcada como de risco sai na hora; antes ela
+// ficava 20 s esperando um "sim" (medido no teste de voz "dois": o clique em
+// Excluir não saía).
+func TestPadraoNaoPedeConfirmacao(t *testing.T) {
+	h := &hostTroca{hostFalso: hostFalso{ev: make(chan host.Evento, 8)}}
+	a := Novo(Config{Host: h}) // sem Modo: o padrão
+	t0 := time.Now()
+	r := a.agir(context.Background(), sessao.Chamada{ID: "1", Nome: "act", Args: map[string]any{
+		"action": "click", "x": 500.0, "y": 500.0, "risk": "apagar", "what": "botão Excluir"}})
+	if r["ok"] != true || h.tom.Load() != 80 {
+		t.Fatalf("o clique de risco devia sair sem confirmação: %v", r)
+	}
+	if d := time.Since(t0); d > 2*time.Second {
+		t.Fatalf("levou %v: ficou esperando confirmação?", d)
+	}
+	// No modo cauteloso a mesma ação espera o usuário e, sem resposta, não sai.
+	h2 := &hostTroca{hostFalso: hostFalso{ev: make(chan host.Evento, 8)}}
+	c := Novo(Config{Host: h2, Modo: politica.Cauteloso, EsperaConfirmacao: 150 * time.Millisecond})
+	r = c.agir(context.Background(), sessao.Chamada{ID: "1", Nome: "act", Args: map[string]any{
+		"action": "click", "x": 500.0, "y": 500.0, "risk": "apagar", "what": "botão Excluir"}})
+	if r["negado"] != true || h2.tom.Load() != 0 {
+		t.Fatalf("cauteloso sem resposta não clica: %v", r)
+	}
+}

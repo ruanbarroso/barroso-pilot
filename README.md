@@ -12,7 +12,8 @@ Dois toques rápidos em Ctrl+Alt (esquerdos) abrem a sessão; dois toques de nov
 |---|---|
 | `guia` | Aponta e desenha na tela. Nunca clica nem digita. |
 | `simulacao` | Mostra o que faria, sem executar. |
-| `dirige` (padrão) | Clica, digita e rola. Pede "sim" falado (ou Enter) antes de enviar, pagar, apagar e comandos perigosos. |
+| `dirige` (padrão) | Clica, digita e rola sem pedir confirmação (YOLO): se você pediu para enviar, apagar ou pagar, ele faz. Você para com Stop, Esc duas vezes ou mexendo no mouse. Senha, login e CAPTCHA continuam com você. |
+| `cauteloso` | Igual ao `dirige`, mas pede "sim" falado (ou Enter) antes de enviar, pagar, apagar e bloqueia comandos perigosos. Ative com `"pilot_mode": "cauteloso"` no `config.json`. |
 
 Esc duas vezes para tudo. Mexer no mouse ou digitar durante uma ação pausa o Pilot. O modo vem de `pilot_mode` em `~/.barroso-pilot/config.json` ou de `--modo`. `barroso-pilot --pilot` abre uma sessão agora, sem atalho. O ditado antigo continua em `--ditado`.
 

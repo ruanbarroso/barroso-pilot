@@ -248,6 +248,8 @@ func (a *Agente) textoModo() string {
 		return "Barroso Pilot · modo guia: eu mostro, você clica"
 	case politica.Simulacao:
 		return "Barroso Pilot · modo simulação: eu digo o que faria"
+	case politica.Cauteloso:
+		return "Barroso Pilot · modo cauteloso: confirmo antes de enviar, apagar ou pagar"
 	}
 	return "Barroso Pilot · ouvindo"
 }
@@ -1041,7 +1043,8 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 		a.aviso(host.Verificando, "Bloqueado: "+v.Motivo, "bloqueio")
 		return map[string]any{"ok": false, "bloqueado": true, "erro": v.Motivo + ". Use point/draw para mostrar ao usuário, ou diga o que ele deve fazer."}
 	case politica.Confirmar:
-		if a.c.Modo == politica.Dirige {
+		// Só o modo cauteloso chega aqui: no padrão (YOLO) a política permite tudo.
+		if a.c.Modo == politica.Cauteloso {
 			if !a.confirmar(ctx, desc, v.Motivo) {
 				return map[string]any{"ok": false, "negado": true, "erro": "o usuário não confirmou (ou não respondeu). Não insista; pergunte o que fazer."}
 			}

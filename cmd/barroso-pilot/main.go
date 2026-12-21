@@ -47,7 +47,7 @@ func run() int {
 	testarColar := flag.String("testar-colar", "", "diagnóstico: espera 2 s e cola este texto no app em foco")
 	simular := flag.String("simular-atalho", "", "diagnóstico: segura Ctrl+Option e fala este texto (say)")
 	pilot := flag.Bool("pilot", false, "abre uma sessão do copiloto (voz + tela) agora, sem esperar o atalho")
-	modo := flag.String("modo", "dirige", "modo do Pilot: guia, simulacao ou dirige")
+	modo := flag.String("modo", "dirige", "modo do Pilot: dirige (padrão, age sem pedir confirmação), cauteloso, guia ou simulacao")
 	pilotAudio := flag.String("pilot-audio", "", "diagnóstico: usa este PCM s16le 16 kHz como microfone")
 	pilotTexto := flag.String("pilot-texto", "", "diagnóstico: manda este pedido digitado ao abrir a sessão")
 	pilotTempo := flag.Duration("pilot-tempo", 0, "diagnóstico: encerra a sessão depois deste tempo")

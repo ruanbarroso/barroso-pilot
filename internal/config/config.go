@@ -37,7 +37,7 @@ type Credenciais struct {
 type Preferencias struct {
 	Dicionario string `json:"dictionary"` // palavras-chave, uma por linha
 	ModoTrava  bool   `json:"latch_mode"` // true depois de dois toques rápidos
-	Modo       string `json:"pilot_mode"` // guia, simulacao ou dirige (padrão: dirige)
+	Modo       string `json:"pilot_mode"` // dirige (padrão, YOLO), cauteloso, guia ou simulacao
 }
 
 // Modelos fixos por backend. O free tier e a qualidade do Live Google foram

@@ -18,8 +18,16 @@ const (
 	Guia Modo = "guia"
 	// Simulacao diz o que faria, sem executar nada.
 	Simulacao Modo = "simulacao"
-	// Dirige age de verdade, com confirmação nas ações de risco.
+	// Dirige age de verdade e sem perguntar (YOLO): o que o usuário pediu, o
+	// Pilot faz, inclusive enviar, apagar, pagar e instalar. É o padrão. O
+	// controle que fica com o usuário é o do Skydive: Stop, Esc duas vezes e
+	// a pausa quando ele mexe no mouse; senha, login e CAPTCHA continuam
+	// sendo dele (regra do prompt).
 	Dirige Modo = "dirige"
+	// Cauteloso age de verdade, mas pede confirmação nas ações de risco e
+	// bloqueia comando perigoso digitado. Era o comportamento do Dirige até
+	// 2026-12; ficou como opção (pilot_mode: "cauteloso").
+	Cauteloso Modo = "cauteloso"
 )
 
 // ModoDe converte texto em Modo; desconhecido vira Dirige.
@@ -29,9 +37,14 @@ func ModoDe(s string) Modo {
 		return Guia
 	case "simulacao", "simulação", "dry-run", "dryrun", "simular":
 		return Simulacao
+	case "cauteloso", "confirma", "confirmar", "careful":
+		return Cauteloso
 	}
 	return Dirige
 }
+
+// Age diz se o modo executa ações de verdade.
+func (m Modo) Age() bool { return m == Dirige || m == Cauteloso }
 
 // Nivel do veredito.
 type Nivel int
@@ -79,6 +92,11 @@ func Avaliar(m Modo, a Acao) Veredito {
 			return Veredito{Permitir, ""}
 		}
 		return Veredito{Negar, "modo guia: só mostro, não executo"}
+	}
+	if m == Dirige {
+		// YOLO: nenhuma regra de risco. Quem pede é o usuário, de voz, e é
+		// ele quem para (Stop, Esc 2x, mexer no mouse).
+		return Veredito{Permitir, ""}
 	}
 	switch a.Verbo {
 	case "type":

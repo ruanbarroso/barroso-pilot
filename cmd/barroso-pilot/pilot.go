@@ -47,7 +47,11 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 	}
 	defer h.Fechar()
 
-	sc := sessao.Config{Chave: dest.APIKey, Modelo: "barroso-live", Instrucao: ferramentas.Instrucao + agentecfg.Extra(), Ferramentas: ferramentas.Declaracoes()}
+	instr := ferramentas.Instrucao
+	if politica.ModoDe(modo) == politica.Cauteloso {
+		instr += ferramentas.InstrucaoCautelosa
+	}
+	sc := sessao.Config{Chave: dest.APIKey, Modelo: "barroso-live", Instrucao: instr + agentecfg.Extra(), Ferramentas: ferramentas.Declaracoes()}
 	if dest.Provider == config.ProviderGoogle {
 		sc.Base, sc.Modelo = sessao.HostGoog, dest.Modelo
 	}
