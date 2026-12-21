@@ -147,7 +147,14 @@ func TestModeloPedeCliqueJaFeitoENaoClicaDeNovo(t *testing.T) {
 	if n := len(h.clicados()); n != 1 {
 		t.Fatalf("clicou de novo: %d cliques", n)
 	}
-	// O mesmo pedido outra vez é pedido novo: clica.
+	// O mesmo pedido outra vez, sem o usuário ter falado de novo, é o modelo
+	// confuso: continua já feito.
+	r = a.executar(context.Background(), clicarEm("botão Salvar", 150, 120))
+	if r["ja_feito"] != true || len(h.clicados()) != 1 {
+		t.Fatalf("pedido repetido na mesma fala devia continuar já feito: %v cliques=%d", r, len(h.clicados()))
+	}
+	// Depois de o usuário falar de novo, o mesmo pedido é pedido novo: clica.
+	a.falaNova()
 	r = a.executar(context.Background(), clicarEm("botão Salvar", 150, 120))
 	if ok, _ := r["ok"].(bool); !ok || r["ja_feito"] == true || len(h.clicados()) != 2 {
 		t.Fatalf("o segundo pedido devia clicar: %v cliques=%d", r, len(h.clicados()))

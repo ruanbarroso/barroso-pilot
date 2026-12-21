@@ -87,6 +87,9 @@ const (
 	// feitoVale: por quanto tempo um clique antecipado espera o modelo ao
 	// vivo pedir o mesmo clique.
 	feitoVale = 20 * time.Second
+	// maxAvisos: quantas vezes o mesmo clique antecipado responde `ja_feito`
+	// na mesma fala antes de o pedido repetido valer como pedido novo.
+	maxAvisos = 3
 	// esperaCorrecao: quanto um clique do modelo ao vivo espera pelas
 	// primeiras palavras de uma fala que acabou de começar.
 	esperaCorrecao = 700 * time.Millisecond
@@ -103,6 +106,11 @@ type feito struct {
 	x, y         int
 	em           time.Time
 	reivindicado bool
+	// seqAviso é a fala em que o modelo ao vivo foi avisado deste clique e
+	// avisos quantas vezes: enquanto o usuário não fala de novo, pedir o
+	// mesmo clique outra vez é o modelo confuso, não um pedido novo.
+	seqAviso int
+	avisos   int
 }
 
 // assentamento devolve quanto o alvo precisa ficar parado antes do clique
@@ -381,7 +389,7 @@ func (a *Agente) feitosPendentes() string {
 		if f.reivindicado || time.Since(f.em) > feitoVale {
 			continue
 		}
-		f.reivindicado = true
+		f.reivindicado, f.seqAviso = true, a.ant.seq
 		rs = append(rs, "\""+f.rotulo+"\"")
 	}
 	return strings.Join(rs, ", ")
@@ -396,19 +404,28 @@ func (a *Agente) jaFeito(c sessao.Chamada) map[string]any {
 	}
 	a.mu.Lock()
 	rotulo := ""
+	seq := a.ant.seq
+	var todos []string
 	for i := range a.ant.feitos {
 		f := &a.ant.feitos[i]
-		if f.reivindicado || time.Since(f.em) > feitoVale {
+		if time.Since(f.em) > feitoVale {
+			continue
+		}
+		todos = append(todos, "\""+f.rotulo+"\"")
+		if rotulo != "" || (f.reivindicado && (f.seqAviso != seq || f.avisos >= maxAvisos)) {
 			continue
 		}
 		if ac, ok := mapa.Casar(what, f.es); ok && ac.Indice == f.idx {
 			// Os cliques anteriores a este também ficam reconhecidos: o
 			// modelo já está no passo deste.
 			for j := 0; j <= i; j++ {
-				a.ant.feitos[j].reivindicado = true
+				if g := &a.ant.feitos[j]; !g.reivindicado {
+					g.reivindicado, g.seqAviso = true, seq
+				}
 			}
+			f.seqAviso = seq
+			f.avisos++
 			rotulo = f.rotulo
-			break
 		}
 	}
 	a.mu.Unlock()
@@ -422,6 +439,6 @@ func (a *Agente) jaFeito(c sessao.Chamada) map[string]any {
 	a.marco("ja_feito", map[string]any{"alvo": what, "rotulo": rotulo})
 	return map[string]any{
 		"ok": true, "ja_feito": true,
-		"nota": "já feito enquanto o usuário falava: o Pilot clicou em \"" + rotulo + "\". Não clique de novo. A tela anexa é a atual: confira o efeito e siga para o próximo passo que ainda falta.",
+		"nota": "já feito enquanto o usuário falava. O Pilot já clicou, nesta ordem, em: " + strings.Join(todos, ", ") + ". Não repita nenhum desses cliques nem volte atrás. A tela anexa é a atual, já depois deles: faça só o passo do pedido que ainda falta; se não falta nenhum, chame done.",
 	}
 }
