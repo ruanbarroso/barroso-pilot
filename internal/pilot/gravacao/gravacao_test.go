@@ -302,6 +302,7 @@ func (h *hostComPainel) PosicaoPainel() (int, int, int, int, bool) {
 
 func TestEnvolverPreservaPainel(t *testing.T) {
 	g := Novo(Opcoes{Raiz: t.TempDir(), Ligado: true})
+	t.Cleanup(func() { g.Fechar(); g.EsperarVideo() })
 	sem, _ := Envolver(&hostFalso{w: 100, h: 100}, g)
 	if _, ok := sem.(host.Painel); ok {
 		t.Fatal("host sem painel não pode ganhar painel ao ser envolvido")
@@ -330,6 +331,7 @@ func TestEnvolverPreservaPainel(t *testing.T) {
 
 func TestComporDesenhaCursorPainelEMarcas(t *testing.T) {
 	g := Novo(Opcoes{Raiz: t.TempDir(), Ligado: true})
+	t.Cleanup(func() { g.Fechar(); g.EsperarVideo() })
 	cinza := color.RGBA{128, 128, 128, 255}
 	real := &hostComPainel{hostFalso{w: 2000, h: 1000, cor: cinza, px: 1500, py: 200}}
 	h, c := Envolver(real, g)
@@ -405,6 +407,7 @@ func TestComporDesenhaCursorPainelEMarcas(t *testing.T) {
 
 func TestComporNaoRabiscaACaptura(t *testing.T) {
 	g := Novo(Opcoes{Raiz: t.TempDir(), Ligado: true})
+	t.Cleanup(func() { g.Fechar(); g.EsperarVideo() })
 	orig := tela(200, 100, color.RGBA{9, 9, 9, 255})
 	h := &capturaFixa{hostFalso: hostFalso{w: 200, h: 100}, img: orig}
 	hh, c := Envolver(h, g)
@@ -586,6 +589,7 @@ func TestVideoComFFmpeg(t *testing.T) {
 
 func TestComporDesenhaSetaSublinhadoETique(t *testing.T) {
 	g := Novo(Opcoes{Raiz: t.TempDir(), Ligado: true})
+	t.Cleanup(func() { g.Fechar(); g.EsperarVideo() })
 	cinza := color.RGBA{128, 128, 128, 255}
 	h, c := Envolver(&hostFalso{w: 1000, h: 500, cor: cinza}, g)
 	h.Marcar(host.Marca{Tipo: host.Seta, X1: 100, Y1: 400, X2: 400, Y2: 100})
