@@ -71,6 +71,14 @@ type Config struct {
 	// Evento recebe os marcos da sessão (texto parcial, mapa, cursor
 	// antecipado...) para a linha do tempo da gravação. Não pode bloquear.
 	Evento func(tipo string, dados map[string]any)
+	// Audio recebe o áudio do microfone como foi para o modelo (zeros com o
+	// microfone silenciado) para a gravação local. Não pode bloquear.
+	Audio func(pcm []byte)
+	// AudioResposta recebe a voz do modelo (PCM 24 kHz) para a gravação local.
+	AudioResposta func(pcm24k []byte)
+	// Gravar liga ou desliga a gravação da sessão (botão do painel ou comando
+	// de voz). nil = sem gravação.
+	Gravar func(ligar bool)
 }
 
 // Agente é uma sessão de copiloto.
@@ -140,6 +148,11 @@ type Agente struct {
 	ant antecipacao
 	// evento é Config.Evento (nil = ninguém ouvindo).
 	evento func(tipo string, dados map[string]any)
+	// cmdBuf é o fim do que a sessão ao vivo transcreveu, onde os comandos de
+	// voz do próprio Pilot são procurados; cmdSeq marca a fala em que um
+	// comando já valeu pelo texto parcial.
+	cmdBuf string
+	cmdSeq int
 }
 
 // RetomaApos é quanto tempo o usuário precisa ficar parado para uma pausa
@@ -166,6 +179,13 @@ func Novo(c Config) *Agente {
 	a.ant.idx = -1
 	a.evento = c.Evento
 	return a
+}
+
+// marco registra um evento na linha do tempo da gravação.
+func (a *Agente) marco(tipo string, dados map[string]any) {
+	if a.evento != nil {
+		a.evento(tipo, dados)
+	}
 }
 
 func (a *Agente) logf(f string, args ...any) {
@@ -274,6 +294,9 @@ func (a *Agente) abrir(ctx context.Context) error {
 		},
 		OnHandle: func(h string) { a.mu.Lock(); a.handle = h; a.mu.Unlock() },
 	}
+	if a.c.AudioResposta != nil {
+		ev.OnAudio = a.c.AudioResposta
+	}
 	a.mu.Lock()
 	h := a.handle
 	a.mu.Unlock()
@@ -356,6 +379,9 @@ func (a *Agente) vigiar(ctx context.Context, cancel context.CancelFunc) {
 
 func (a *Agente) blocoAudio(pcm []byte) {
 	if a.mudo.Load() {
+		if a.c.Audio != nil {
+			a.c.Audio(make([]byte, len(pcm)))
+		}
 		// Microfone silenciado no painel: só zeros (o servidor vê o tempo
 		// passar) e a porta não vê o som real.
 		if cn := a.conn_(); cn != nil {
@@ -364,6 +390,9 @@ func (a *Agente) blocoAudio(pcm []byte) {
 			_ = cn.Audio(ctx, make([]byte, len(pcm)))
 		}
 		return
+	}
+	if a.c.Audio != nil {
+		a.c.Audio(pcm)
 	}
 	r := a.porta.Bloco(time.Now(), pcm)
 	if r.Abriu {
@@ -417,6 +446,7 @@ func (a *Agente) blocoAudio(pcm []byte) {
 
 func (a *Agente) aoOuvir(t string) {
 	a.logf("ouvi: %q", t)
+	a.marco("ouvi", map[string]any{"texto": t})
 	a.mu.Lock()
 	a.falouEm = time.Now()
 	a.fala.WriteString(t)
@@ -430,11 +460,13 @@ func (a *Agente) aoOuvir(t string) {
 	a.pausado, a.pausaSuave = false, false
 	a.mu.Unlock()
 	if retomou {
+		a.marco("retomou", map[string]any{"por": "fala"})
 		a.ouvindo()
 	}
 	if a.pn != nil {
 		a.pn.Balao("modelo", "")
 	}
+	a.comandoGravacao(t)
 	if conf != nil && time.Since(desde) > time.Second {
 		if r := politica.RespostaFalada(t); r != 0 {
 			select {
@@ -447,6 +479,7 @@ func (a *Agente) aoOuvir(t string) {
 
 func (a *Agente) aoLegenda(t string) {
 	a.logf("modelo: %q", t)
+	a.marco("modelo", map[string]any{"texto": t})
 	a.mu.Lock()
 	a.legenda.WriteString(t)
 	l := strings.TrimSpace(a.legenda.String())
@@ -683,6 +716,9 @@ func (a *Agente) pausar(motivo string, duro bool) {
 	if !ja {
 		a.logf("pausado: %s (duro=%v)", motivo, duro)
 	}
+	if !ja || duro {
+		a.marco("pausa", map[string]any{"motivo": motivo, "duro": duro})
+	}
 }
 
 // descartarFila responde "cancelado" às ferramentas que ainda não começaram.
@@ -721,6 +757,7 @@ func (a *Agente) laçoRetomar(ctx context.Context) {
 		a.pausado, a.pausaSuave = false, false
 		a.mu.Unlock()
 		a.logf("pausa suave terminou: usuário parado")
+		a.marco("retomou", map[string]any{"por": "usuário parado"})
 		a.ouvindo()
 		if cn := a.conn_(); cn != nil {
 			c, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -755,6 +792,9 @@ func (a *Agente) tratarControle(ctx context.Context, c host.Controle) {
 		a.mudo.Store(c.Ligado)
 		a.pn.Silenciado(c.Ligado)
 		a.logf("microfone silenciado=%v", c.Ligado)
+		a.marco("mudo", map[string]any{"ligado": c.Ligado})
+	case host.Gravar:
+		a.gravar(c.Ligado, "painel")
 	case host.Digitado:
 		a.aoDigitar(ctx, c.Texto)
 	}
@@ -768,6 +808,7 @@ func (a *Agente) aoDigitar(ctx context.Context, t string) {
 		return
 	}
 	a.logf("digitado: %q", t)
+	a.marco("digitado", map[string]any{"texto": t})
 	a.mu.Lock()
 	a.falouEm = time.Now()
 	a.cliquesRec, a.acoesPedido = nil, 0
@@ -843,6 +884,7 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 			a.quadroResp = nil
 			a.mu.Unlock()
 			ini := time.Now()
+			a.marco("tool", map[string]any{"nome": c.Nome, "args": c.Args})
 			res := a.executar(actx, c)
 			a.ocupa.Store(false)
 			a.mu.Lock()
@@ -864,6 +906,14 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 			a.ultimaResp = time.Now()
 			a.mu.Unlock()
 			a.logf("tempos %s: modelo %dms desde a última resposta · ferramenta %dms", c.Nome, pensou.Milliseconds(), time.Since(ini).Milliseconds())
+			fim := map[string]any{"nome": c.Nome, "modelo_ms": pensou.Milliseconds(), "ferramenta_ms": time.Since(ini).Milliseconds()}
+			if ok, tem := res["ok"].(bool); tem {
+				fim["ok"] = ok
+			}
+			if e, _ := res["erro"].(string); e != "" {
+				fim["erro"] = e
+			}
+			a.marco("tool_fim", fim)
 		}
 	}
 }
@@ -1305,6 +1355,10 @@ func (a *Agente) injetar(ctx context.Context, verbo, acao string, x, y, x2, y2 i
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	switch verbo {
+	case "click", "double", "rightclick":
+		a.marco("clique", map[string]any{"x": x, "y": y, "acao": verbo, "origem": "modelo"})
 	}
 	switch verbo {
 	case "click":

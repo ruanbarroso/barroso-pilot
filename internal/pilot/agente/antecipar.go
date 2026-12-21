@@ -106,9 +106,6 @@ func (a *Agente) falaNova() {
 // pode ser reescrito). Não bloqueia: casa com o mapa localmente e, se não
 // casar, dispara a decisão em segundo plano.
 func (a *Agente) AoParcial(texto string) {
-	if a.c.Mapear == nil {
-		return
-	}
 	a.mu.Lock()
 	an := &a.ant
 	an.texto = texto
@@ -117,9 +114,10 @@ func (a *Agente) AoParcial(texto string) {
 	if a.evento != nil {
 		a.evento("parcial", map[string]any{"texto": texto})
 	}
+	a.comandoGravacaoParcial(texto)
 	// Com uma ferramenta em curso o cursor é dela; e mapa de tela antiga
 	// apontaria para onde o alvo não está mais.
-	if !valido || len(es) == 0 || a.ocupa.Load() {
+	if a.c.Mapear == nil || !valido || len(es) == 0 || a.ocupa.Load() {
 		return
 	}
 	n := len(mapa.Palavras(texto))

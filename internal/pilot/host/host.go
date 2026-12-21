@@ -94,6 +94,8 @@ const (
 	Digitado
 	// Silenciar liga ou desliga o microfone (Controle.Ligado = silenciado).
 	Silenciar
+	// Gravar liga (Ligado) ou desliga a gravação local da sessão.
+	Gravar
 )
 
 // Controle é um pedido vindo do painel.
