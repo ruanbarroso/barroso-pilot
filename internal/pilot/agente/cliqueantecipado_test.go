@@ -2,9 +2,12 @@ package agente
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/mapa"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/sessao"
 )
 
@@ -222,5 +225,36 @@ func TestVelocidadeDe(t *testing.T) {
 		if got := VelocidadeDe(s); got != quer {
 			t.Errorf("VelocidadeDe(%q)=%v, queria %v", s, got, quer)
 		}
+	}
+}
+
+func TestMapaLentoGanhaPedidoReserva(t *testing.T) {
+	var n atomic.Int32
+	a, _ := agenteMapa(Config{})
+	a.c.Mapear = func(ctx context.Context, jpg []byte) ([]mapa.Elemento, error) {
+		if n.Add(1) == 1 { // o primeiro pedido trava
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return mapaTeste(), nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mapaReserva+3*time.Second)
+	defer cancel()
+	t0 := time.Now()
+	es, err := a.mapearComReserva(ctx, []byte{1})
+	if err != nil || len(es) == 0 {
+		t.Fatalf("o pedido reserva devia responder: %v", err)
+	}
+	if d := time.Since(t0); d < mapaReserva || d > mapaReserva+time.Second {
+		t.Fatalf("a reserva devia sair em %v; levou %v", mapaReserva, d)
+	}
+	// Erro rápido não dispara a reserva: um pedido só.
+	n.Store(0)
+	a.c.Mapear = func(ctx context.Context, jpg []byte) ([]mapa.Elemento, error) {
+		n.Add(1)
+		return nil, errors.New("503")
+	}
+	if _, err := a.mapearComReserva(context.Background(), []byte{1}); err == nil || n.Load() != 1 {
+		t.Fatalf("erro do gateway devia voltar sem novo pedido: %v n=%d", err, n.Load())
 	}
 }

@@ -1264,6 +1264,14 @@ func (a *Agente) refinarAlvo(ctx context.Context, acao string, args map[string]a
 			return ""
 		}
 		espera := time.Since(tm).Milliseconds()
+		// Vale uma vez só: se o modelo pedir o mesmo alvo de novo é porque o
+		// clique errou, e repetir a mesma resposta erraria igual (medido em
+		// 2026-12-21: três cliques seguidos no mesmo ponto errado).
+		a.mu.Lock()
+		if a.ant.esp == b {
+			a.ant.esp = nil
+		}
+		a.mu.Unlock()
 		if b.err == nil {
 			a.logf("localizador especulativo: pronto em %dms, esperou %dms", b.ms, espera)
 			if !b.ok {

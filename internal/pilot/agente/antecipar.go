@@ -98,6 +98,8 @@ const (
 	mapaFolgaOcioso  = 8 * time.Second
 	mapaParadoOcioso = 2 * time.Second
 	mapaTimeout      = 12 * time.Second
+	// mapaReserva: sem resposta neste tempo, um segundo pedido sai em paralelo.
+	mapaReserva = 4500 * time.Millisecond
 	// mapaTroca é a idade mínima de um pedido em curso para o laçoMapa
 	// trocá-lo por outro quando a tela muda sozinha: sem isso uma tela que
 	// pisca viraria um pedido por tique. (Tela que muda por ação do Pilot não
@@ -363,9 +365,54 @@ func (a *Agente) pedirMapa(ctx context.Context, mini captura.Miniatura, jpg []by
 	}()
 }
 
+// mapearComReserva pede o mapa e, se a resposta demora mais que o normal,
+// pede de novo em paralelo: vale a primeira que der certo.
+//
+// Medido em 2026-12-21 (TestRealVoz composto): o mapa leva 2,3 a 3,5 s, mas 2
+// em 10 pedidos levaram 11 s ou estouraram os 12 s, e sem mapa o Pilot fica
+// cego para a fala parcial durante esse tempo todo.
+func (a *Agente) mapearComReserva(ctx context.Context, jpg []byte) ([]mapa.Elemento, error) {
+	type resp struct {
+		es  []mapa.Elemento
+		err error
+	}
+	ch := make(chan resp, 2)
+	pedir := func() {
+		es, err := a.c.Mapear(ctx, jpg)
+		ch <- resp{es, err}
+	}
+	go pedir()
+	emCurso, reserva := 1, false
+	t := time.NewTimer(mapaReserva)
+	defer t.Stop()
+	var ultimo error
+	for emCurso > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-t.C:
+			if !reserva {
+				reserva = true
+				emCurso++
+				a.logf("mapa: sem resposta em %v, pedindo de novo em paralelo", mapaReserva)
+				go pedir()
+			}
+		case r := <-ch:
+			emCurso--
+			if r.err == nil {
+				return r.es, nil
+			}
+			// Erro não dispara a reserva: quem decide quando pedir de novo é
+			// o laçoMapa, com a folga que protege o limite do gateway.
+			ultimo = r.err
+		}
+	}
+	return nil, ultimo
+}
+
 func (a *Agente) mapear(ctx context.Context, g int, mini captura.Miniatura, jpg []byte) {
 	t0 := time.Now()
-	es, err := a.c.Mapear(ctx, jpg)
+	es, err := a.mapearComReserva(ctx, jpg)
 	ms := time.Since(t0).Milliseconds()
 	a.mu.Lock()
 	an := &a.ant
