@@ -4,11 +4,14 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"runtime"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"golang.org/x/sys/unix"
+
+	"github.com/ruanbarroso/barroso-pilot/internal/plataforma"
 )
 
 // O AppKit só aceita a run loop e as janelas na thread principal; main()
@@ -23,6 +26,18 @@ func mostrarMensagem(titulo, mensagem string) {
 	// No Terminal (ex.: --install) o erro já saiu no stderr; um alerta modal
 	// só deixaria o comando parado esperando um clique.
 	if _, err := unix.IoctlGetTermios(int(os.Stderr.Fd()), unix.TIOCGETA); err == nil {
+		return
+	}
+	// O AppKit aborta o processo (NSInternalInconsistencyException) se um
+	// NSAlert for criado fora da thread principal, e o Pilot roda a sessão em
+	// outra goroutine. Ali o alerta sai por osascript, que não toca o AppKit
+	// deste processo; argumentos vão por argv, sem interpolar texto no script.
+	if !plataforma.ThreadPrincipal() {
+		_ = exec.Command("/usr/bin/osascript",
+			"-e", "on run argv",
+			"-e", "display alert (item 1 of argv) message (item 2 of argv)",
+			"-e", "end run",
+			titulo, mensagem).Run()
 		return
 	}
 	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {

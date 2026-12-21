@@ -84,6 +84,10 @@ func isDarwinMainThread() bool {
 	return pthreadMainNP != nil && pthreadMainNP() != 0
 }
 
+// ThreadPrincipal diz se quem chama roda na thread principal do processo (a
+// única em que o AppKit aceita janelas e alertas).
+func ThreadPrincipal() bool { return isDarwinMainThread() }
+
 // cPointer converts an address owned by C (never Go memory) into a pointer
 // without tripping go vet's uintptr check.
 func cPointer(addr uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&addr)) }
