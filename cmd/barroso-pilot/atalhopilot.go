@@ -66,7 +66,7 @@ func (a *atalhoPilot) Soltou() {
 	a.ultimo = agora
 }
 
-// Alternar é o atalho Ctrl+Shift+Space (o mesmo do Skydive no Windows).
+// Alternar é o atalho Ctrl+Shift+Space (o mesmo no Windows e no macOS).
 func (a *atalhoPilot) Alternar() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -155,7 +155,7 @@ func rodarComAtalho(log io.Writer, pref config.Preferencias, versao, readyPath s
 			PedirTroca: func(f func() bool) { a.pedirTroca(f, t.Parar) },
 		})
 	}
-	fmt.Fprintf(log, "barroso-pilot %s: Ctrl+Shift+Space (Windows) ou dois toques em Ctrl+Alt (esquerdos) abrem e fecham o copiloto (modo %s)\n", versao, modo)
+	fmt.Fprintf(log, "barroso-pilot %s: Ctrl+Shift+Space (Windows e macOS) ou dois toques em Ctrl+Alt (esquerdos) abrem e fecham o copiloto (modo %s)\n", versao, modo)
 	if err := t.Rodar(); err != nil {
 		mostrarErro(log, "Não foi possível iniciar o atalho global de teclado", err)
 		return 1

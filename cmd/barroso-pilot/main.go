@@ -1,6 +1,6 @@
 //go:build windows || darwin || linux
 
-// barroso-pilot: copiloto de computador por voz. Ctrl+Shift+Space (Windows) ou dois toques em Ctrl+Alt
+// barroso-pilot: copiloto de computador por voz. Ctrl+Shift+Space (Windows e macOS) ou dois toques em Ctrl+Alt
 // (esquerdos) abrem a sessão: o Pilot ouve, vê a tela, aponta e age conforme o
 // modo (guia, simulação, dirige). Esc 2x pausa. O ditado antigo (segure
 // Ctrl+Alt e fale) continua em --ditado.

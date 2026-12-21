@@ -144,11 +144,13 @@ type Teclado struct {
 	Soltou     func()
 	OutraTecla func()
 	OnReady    func()
-	// OnPilot só dispara no Windows (Ctrl+Shift+Space); aqui nunca é chamado.
+	// OnPilot dispara uma vez por aperto de Ctrl+Shift+Space (sem Option nem
+	// Command), o mesmo atalho do copiloto no Windows.
 	OnPilot func()
 
 	ctrl   atomic.Bool
 	alt    atomic.Bool
+	espaco atomic.Bool // Space apertado: o auto-repeat não dispara de novo
 	ativo  atomic.Bool
 	parar  atomic.Bool
 	id     uintptr
@@ -161,24 +163,29 @@ type Teclado struct {
 }
 
 const (
-	macKeyLeftControl  = 0x3B
-	macKeyRightControl = 0x3E
-	macKeyLeftOption   = 0x3A
-	macKeyRightOption  = 0x3D
-	macDeviceLeftCtrl  = 0x00000001
-	macDeviceLeftAlt   = 0x00000020
-	macDeviceRightAlt  = 0x00000040
-	macDeviceRightCtrl = 0x00002000
-	macEventTypeDown   = 10
-	macEventTypeUp     = 11
-	macEventTypeFlags  = 12
-	macTapDisabledTime = 0xFFFFFFFE
-	macTapDisabledUser = 0xFFFFFFFF
-	macTapSession      = 1
-	macTapHeadInsert   = 0
-	macTapListenOnly   = 1
-	macKeyCodeField    = 9
-	macUserDataField   = 42
+	macKeyLeftControl   = 0x3B
+	macKeyRightControl  = 0x3E
+	macKeyLeftOption    = 0x3A
+	macKeyRightOption   = 0x3D
+	macDeviceLeftCtrl   = 0x00000001
+	macDeviceLeftAlt    = 0x00000020
+	macDeviceRightAlt   = 0x00000040
+	macDeviceRightCtrl  = 0x00002000
+	macDeviceLeftShift  = 0x00000002
+	macDeviceRightShift = 0x00000004
+	macDeviceLeftCmd    = 0x00000008
+	macDeviceRightCmd   = 0x00000010
+	macKeySpace         = 0x31
+	macEventTypeDown    = 10
+	macEventTypeUp      = 11
+	macEventTypeFlags   = 12
+	macTapDisabledTime  = 0xFFFFFFFE
+	macTapDisabledUser  = 0xFFFFFFFF
+	macTapSession       = 1
+	macTapHeadInsert    = 0
+	macTapListenOnly    = 1
+	macKeyCodeField     = 9
+	macUserDataField    = 42
 )
 
 var (
@@ -443,6 +450,22 @@ func (t *Teclado) tecla(eventType uint32, keyCode uint16, flags uint64) {
 			}
 		}
 		return
+	}
+	if eventType == macEventTypeUp && keyCode == macKeySpace {
+		t.espaco.Store(false)
+		return
+	}
+	if eventType == macEventTypeDown && keyCode == macKeySpace {
+		// Ctrl+Shift+Space, sem Option nem Command (como no Windows). Os bits
+		// por dispositivo distinguem os lados; Option direito é AltGr.
+		ctrl := flags&(macDeviceLeftCtrl|macDeviceRightCtrl) != 0
+		shift := flags&(macDeviceLeftShift|macDeviceRightShift) != 0
+		outros := flags&(macDeviceLeftAlt|macDeviceRightAlt|macDeviceLeftCmd|macDeviceRightCmd) != 0
+		if ctrl && shift && !outros && !t.espaco.Swap(true) {
+			t.emitir(t.OnPilot)
+		} else {
+			t.espaco.Store(true)
+		}
 	}
 	if eventType == macEventTypeDown && (t.ctrl.Load() || t.alt.Load()) {
 		t.emitir(t.OutraTecla)

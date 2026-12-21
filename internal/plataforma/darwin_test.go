@@ -100,6 +100,40 @@ func TestOutraTeclaComModificadorApertado(t *testing.T) {
 	}
 }
 
+func contarPilotMac(k *Teclado, n *int) { k.OnPilot = func() { *n++ } }
+
+const macFlagsCtrlShift = macDeviceLeftCtrl | macDeviceLeftShift
+
+// Ctrl+Shift+Space abre o copiloto uma vez por aperto, como no Windows.
+func TestCtrlShiftEspacoDisparaOPilot(t *testing.T) {
+	var n int
+	k := &Teclado{}
+	contarPilotMac(k, &n)
+	k.tecla(macEventTypeDown, macKeySpace, macFlagsCtrlShift)
+	k.tecla(macEventTypeDown, macKeySpace, macFlagsCtrlShift) // auto-repeat
+	if n != 1 {
+		t.Fatalf("OnPilot = %d, quer 1", n)
+	}
+	k.tecla(macEventTypeUp, macKeySpace, macFlagsCtrlShift)
+	k.tecla(macEventTypeDown, macKeySpace, macFlagsCtrlShift)
+	if n != 2 {
+		t.Fatalf("novo aperto deve disparar: %d", n)
+	}
+}
+
+func TestEspacoSemCtrlOuShiftOuComOptionNaoDisparaOPilot(t *testing.T) {
+	var n int
+	k := &Teclado{}
+	contarPilotMac(k, &n)
+	for _, f := range []uint64{0, macDeviceLeftCtrl, macDeviceLeftShift, macFlagsCtrlShift | macDeviceLeftAlt, macFlagsCtrlShift | macDeviceRightAlt, macFlagsCtrlShift | macDeviceLeftCmd} {
+		k.tecla(macEventTypeDown, macKeySpace, f)
+		k.tecla(macEventTypeUp, macKeySpace, f)
+	}
+	if n != 0 {
+		t.Fatalf("OnPilot = %d, quer 0", n)
+	}
+}
+
 func TestTravaDestravaComNovoPressionamento(t *testing.T) {
 	k := &Teclado{}
 	ev := eventosTeclado(k)

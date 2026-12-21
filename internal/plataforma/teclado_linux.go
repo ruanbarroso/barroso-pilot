@@ -45,7 +45,7 @@ type Teclado struct {
 	Soltou     func()
 	OutraTecla func()
 	OnReady    func()
-	// OnPilot só dispara no Windows (Ctrl+Shift+Space); aqui nunca é chamado.
+	// OnPilot só dispara no Windows e no macOS (Ctrl+Shift+Space); aqui nunca é chamado.
 	OnPilot func()
 
 	ctrl  atomic.Bool

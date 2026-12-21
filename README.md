@@ -6,7 +6,7 @@ Projeto independente. Não é afiliado, patrocinado nem endossado pela OpenAI.
 
 ## Como usar
 
-Ctrl+Shift+Space (Windows) ou dois toques rápidos em Ctrl+Alt (esquerdos) abrem a sessão; o mesmo atalho fecha. Fale normalmente.
+Ctrl+Shift+Space (Windows e macOS) ou dois toques rápidos em Ctrl+Alt (esquerdos) abrem a sessão; o mesmo atalho fecha. Fale normalmente.
 
 | Modo | O que faz |
 |---|---|
