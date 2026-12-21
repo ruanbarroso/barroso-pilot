@@ -27,7 +27,9 @@ import (
 //  3. Na hora do clique, alvoNoMapa resolve a descrição do alvo no mesmo mapa,
 //     sem chamar o localizador de visão.
 //
-// Nada aqui clica: o clique continua sendo decisão do modelo ao vivo.
+// O clique antecipado (cliqueantecipado.go) usa o mesmo mapa e o mesmo texto
+// parcial para clicar no meio da frase quando o pedido é um clique simples e
+// claro; o resto continua sendo decisão do modelo ao vivo.
 
 // Ouvido recebe o áudio da fala em curso. O texto parcial volta por fora, em
 // AoParcial (ver ouvido.Config.OnParcial).
@@ -66,6 +68,26 @@ type antecipacao struct {
 	decPend   bool // chegou texto novo enquanto a decisão estava em curso
 	decN      int  // palavras do último texto mandado para decidir
 	decSeq    int
+
+	// Clique antecipado (cliqueantecipado.go).
+	cons     int       // palavras da fala em curso já resolvidas por cliques antecipados
+	feitos   []feito   // cliques antecipados que o modelo ao vivo ainda pode pedir
+	cedeuSeq int       // fala em que o modelo ao vivo assumiu: nela não se antecipa mais
+	clqGer   int       // numera os agendamentos: só o mais novo dispara
+	clqAtivo bool      // há um clique agendado
+	clqSeq   int       // fala, alvo e posição do clique agendado
+	clqIdx   int       //
+	clqFim   int       //
+	clqDesde time.Time // quando o alvo agendado ficou claro
+	// intencaoEm é a última vez que uma fala pediu um clique com clareza;
+	// herdaAte é até quando a fala em curso, sem verbo, herda esse pedido.
+	intencaoEm time.Time
+	herdaAte   time.Time
+	parcialEm  time.Time // quando chegou o último texto parcial
+	falando    bool      // a porta de áudio está aberta: o usuário está falando
+	falaIni    time.Time // quando a fala em curso começou
+	liveEm     time.Time // fim da última ação real do modelo ao vivo
+	avisouSeq  int       // fala em que o modelo ao vivo já foi avisado dos cliques feitos
 }
 
 // Intervalos do mapa. Ativo = o usuário falou ou o Pilot agiu há pouco.
@@ -97,8 +119,21 @@ func (a *Agente) base() context.Context {
 // vale para esta.
 func (a *Agente) falaNova() {
 	a.mu.Lock()
-	a.ant.seq++
-	a.ant.texto, a.ant.idx, a.ant.nPal, a.ant.decN, a.ant.decPend = "", -1, 0, 0, false
+	an := &a.ant
+	an.seq++
+	an.texto, an.idx, an.nPal, an.decN, an.decPend = "", -1, 0, 0, false
+	an.cons = 0
+	an.cancelarCliquePendente()
+	an.herdaAte = time.Time{}
+	if !an.intencaoEm.IsZero() {
+		an.herdaAte = an.intencaoEm.Add(herancaIntencao)
+	}
+	// O modelo ao vivo está no meio de uma tarefa: esta fala é com ele
+	// (correção, "para", pedido novo), e o clique antecipado não se mete.
+	an.falando, an.falaIni = true, time.Now()
+	if a.ocupa.Load() || len(a.fila) > 0 || (!an.liveEm.IsZero() && time.Since(an.liveEm) < liveAtivo) {
+		an.cedeuSeq = an.seq
+	}
 	a.mu.Unlock()
 }
 
@@ -107,21 +142,34 @@ func (a *Agente) falaNova() {
 // casar, dispara a decisão em segundo plano.
 func (a *Agente) AoParcial(texto string) {
 	a.mu.Lock()
-	an := &a.ant
-	an.texto = texto
-	es, valido, seq, idx := an.es, an.valido, an.seq, an.idx
+	a.ant.texto, a.ant.parcialEm = texto, time.Now()
 	a.mu.Unlock()
 	if a.evento != nil {
 		a.evento("parcial", map[string]any{"texto": texto})
 	}
-	a.comandoGravacaoParcial(texto)
+	a.comandosParciais(texto)
+	a.reagir(texto)
+}
+
+// reagir aplica o texto da fala em curso ao mapa da tela: leva o cursor ao
+// alvo e, se a frase pede um clique simples com clareza, agenda o clique. É
+// chamado a cada texto parcial e de novo quando um mapa novo chega ou um
+// clique antecipado termina, com o mesmo texto.
+func (a *Agente) reagir(texto string) {
+	a.mu.Lock()
+	an := &a.ant
+	es, valido, seq, idx, cons := an.es, an.valido, an.seq, an.idx, an.cons
+	a.mu.Unlock()
 	// Com uma ferramenta em curso o cursor é dela; e mapa de tela antiga
 	// apontaria para onde o alvo não está mais.
 	if a.c.Mapear == nil || !valido || len(es) == 0 || a.ocupa.Load() {
 		return
 	}
 	n := len(mapa.Palavras(texto))
-	if ac, ok := mapa.Seguir(texto, es); ok {
+	// O que já foi clicado nesta fala não volta a ser alvo: vale o que foi
+	// dito depois.
+	if ac, ok := mapa.SeguirDe(texto, cons, es); ok {
+		a.talvezClicar(seq, texto, ac, es)
 		if ac.Indice != idx {
 			a.apontar(seq, ac.Indice, n, es, "rótulo", texto)
 			return
@@ -133,7 +181,24 @@ func (a *Agente) AoParcial(texto string) {
 			return
 		}
 	}
+	a.mu.Lock()
+	a.ant.cancelarCliquePendente()
+	a.mu.Unlock()
+	if cons > 0 {
+		ps := mapa.Palavras(texto)
+		if cons >= len(ps) {
+			return
+		}
+		texto = strings.Join(ps[cons:], " ")
+	}
 	a.pedirDecisao(seq, n, texto, es)
+}
+
+// falaFim marca que a porta de áudio fechou: o usuário parou de falar.
+func (a *Agente) falaFim() {
+	a.mu.Lock()
+	a.ant.falando = false
+	a.mu.Unlock()
 }
 
 // apontar leva o cursor do Pilot ao elemento i, se a fala ainda é a mesma e
@@ -202,7 +267,7 @@ func (a *Agente) decidir(seq, n int, texto string, es []mapa.Elemento) {
 		a.logf("decisão (%d ms): ainda sem alvo em %q", ms, texto)
 	}
 	if pend && mesma {
-		a.AoParcial(atual)
+		a.reagir(atual)
 	}
 }
 
@@ -331,7 +396,7 @@ func (a *Agente) mapear(ctx context.Context, g int, mini captura.Miniatura, jpg 
 	}
 	// O mapa chegou no meio de uma fala: o que já foi dito vale.
 	if valido && texto != "" {
-		a.AoParcial(texto)
+		a.reagir(texto)
 	}
 }
 

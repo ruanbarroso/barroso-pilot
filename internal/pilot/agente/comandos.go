@@ -60,6 +60,12 @@ func (a *Agente) comandoGravacao(t string) {
 	}
 }
 
+// comandosParciais procura, no texto parcial da fala em curso, as ordens que
+// o Pilot cumpre sozinho.
+func (a *Agente) comandosParciais(texto string) {
+	a.comandoGravacaoParcial(texto)
+}
+
 // comandoGravacaoParcial procura a ordem no texto parcial da fala em curso (o
 // ouvido entrega antes da sessão ao vivo). Vale uma vez por fala.
 func (a *Agente) comandoGravacaoParcial(texto string) {

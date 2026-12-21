@@ -110,6 +110,7 @@ var falasVoz = map[string]falaVoz{
 //
 //	PILOT_VOZ=salvar,longo,correcao,dois,composto PILOT_N=2 go test ./internal/pilot/agente -run TestRealVoz -v
 //	PILOT_LIVE=<modelo Live>  PILOT_SEM_MAPA=1 (linha de base: sem ouvido, mapa e decisão)  PILOT_LOG=1
+//	PILOT_VEL=deliberate|balanced|fast (clique antecipado; deliberate = só o modelo ao vivo clica)
 func TestRealVoz(t *testing.T) {
 	nomes := os.Getenv("PILOT_VOZ")
 	if nomes == "" {
@@ -217,6 +218,7 @@ func TestRealVoz(t *testing.T) {
 					mu.Unlock()
 				},
 			}
+			cfg.Velocidade = VelocidadeDe(os.Getenv("PILOT_VEL"))
 			ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 			var ov *ouvido.Ouvido
 			if !semMapa {
@@ -352,7 +354,8 @@ func TestRealVoz(t *testing.T) {
 			}
 			mu.Lock()
 			for _, e := range evs {
-				if e.tipo == "cursor_antecipado" || e.tipo == "cursor_proximo" || e.tipo == "alvo" || e.tipo == "mapa" {
+				switch e.tipo {
+				case "cursor_antecipado", "cursor_proximo", "alvo", "mapa", "clique", "clique_antecipado", "ja_feito", "segurado":
 					fmt.Fprintf(&sb, "\n   %6d ms  %s %v", e.em.Sub(t0).Milliseconds(), e.tipo, e.dados)
 				}
 			}
@@ -362,7 +365,7 @@ func TestRealVoz(t *testing.T) {
 				}
 			} else {
 				for _, l := range logs {
-					if strings.Contains(l.txt, "ouvi:") || strings.Contains(l.txt, "tempos act") || strings.Contains(l.txt, "localizador levou") || strings.Contains(l.txt, "especulativo") || strings.Contains(l.txt, "esperarTela") {
+					if strings.Contains(l.txt, "ouvi:") || strings.Contains(l.txt, "clique antecipado") || strings.Contains(l.txt, "segurado") || strings.Contains(l.txt, "tempos act") || strings.Contains(l.txt, "localizador levou") || strings.Contains(l.txt, "especulativo") || strings.Contains(l.txt, "esperarTela") {
 						fmt.Fprintf(&sb, "\n   %6d ms  %s", l.em.Sub(t0).Milliseconds(), l.txt)
 					}
 				}

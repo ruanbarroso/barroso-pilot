@@ -79,6 +79,9 @@ type Config struct {
 	// Gravar liga ou desliga a gravação da sessão (botão do painel ou comando
 	// de voz). nil = sem gravação.
 	Gravar func(ligar bool)
+	// Velocidade é o quanto o Pilot espera antes de clicar pelo que ouviu no
+	// meio da fala (padrão Equilibrada; Deliberada nunca antecipa o clique).
+	Velocidade Velocidade
 }
 
 // Agente é uma sessão de copiloto.
@@ -112,7 +115,11 @@ type Agente struct {
 	forcar     chan struct{}
 	arb        politica.Arbitro
 
-	inj   sync.Mutex // segura enquanto o agente injeta entrada
+	inj sync.Mutex // segura enquanto o agente injeta entrada
+	// vez serializa quem age na tela: a ferramenta do modelo ao vivo ou o
+	// clique antecipado pela fala parcial. vel é a Velocidade em uso.
+	vez   sync.Mutex
+	vel   atomic.Int32
 	fila  chan sessao.Chamada
 	ocupa atomic.Bool
 	wg    sync.WaitGroup
@@ -176,7 +183,8 @@ func Novo(c Config) *Agente {
 	a := &Agente{c: c, forcar: make(chan struct{}, 1), fila: make(chan sessao.Chamada, 32), cancelIDs: map[string]context.CancelFunc{}}
 	a.w, a.h = c.Host.Tamanho()
 	a.pn, _ = c.Host.(host.Painel)
-	a.ant.idx = -1
+	a.ant.idx, a.ant.cedeuSeq = -1, -1
+	a.vel.Store(int32(c.Velocidade))
 	a.evento = c.Evento
 	return a
 }
@@ -421,6 +429,7 @@ func (a *Agente) blocoAudio(pcm []byte) {
 			ov.Audio(b)
 		}
 		if r.Fechou {
+			a.falaFim()
 			ov.Fim()
 		}
 	}
@@ -872,6 +881,7 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case c := <-a.fila:
+			a.vez.Lock()
 			actx, cancel := context.WithCancel(ctx)
 			a.mu.Lock()
 			a.cancelAcao = cancel
@@ -894,6 +904,7 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 			delete(a.cancelIDs, c.ID)
 			a.mu.Unlock()
 			cancel()
+			a.vez.Unlock()
 			a.logf("%s %v -> %v", c.Nome, c.Args, res)
 			a.mu.Lock()
 			pensou := time.Duration(0)
@@ -904,6 +915,9 @@ func (a *Agente) laçoFerramentas(ctx context.Context) {
 			a.responder(c, res, jpg)
 			a.mu.Lock()
 			a.ultimaResp = time.Now()
+			if ok, _ := res["ok"].(bool); c.Nome == "act" && ok && res["ja_feito"] != true {
+				a.ant.liveEm = a.ultimaResp
+			}
 			a.mu.Unlock()
 			a.logf("tempos %s: modelo %dms desde a última resposta · ferramenta %dms", c.Nome, pensou.Milliseconds(), time.Since(ini).Milliseconds())
 			fim := map[string]any{"nome": c.Nome, "modelo_ms": pensou.Milliseconds(), "ferramenta_ms": time.Since(ini).Milliseconds()}
@@ -1073,6 +1087,39 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	if pausado {
 		return map[string]any{"ok": false, "erro": "o usuário assumiu o controle (mouse, teclado ou Esc 2x). Pare e espere ele falar."}
 	}
+	if acao == "click" || acao == "double_click" || acao == "right_click" {
+		// O Pilot já deu este clique enquanto o usuário falava?
+		if acao == "click" {
+			if r := a.jaFeito(c); r != nil {
+				return r
+			}
+		}
+		what := str(c.Args, "what")
+		if a.corrigindo(ctx, what) {
+			a.logf("clique em %q segurado: o usuário está se corrigindo", what)
+			a.marco("segurado", map[string]any{"alvo": what, "motivo": "correção em curso"})
+			return map[string]any{"ok": false, "erro": "não cliquei: o usuário está se corrigindo agora (trocando de alvo). Espere ele terminar de falar e faça só o que ele pedir por último."}
+		}
+		// Clique que não é nenhum dos que o Pilot já deu, pedido numa tela
+		// que já não é a que o modelo viu: avisa uma vez em vez de clicar.
+		// (Se o alvo pedido está no mapa da tela atual, é o passo seguinte.)
+		mini, jpg, errCap := a.capturar()
+		noMapa := false
+		if errCap == nil {
+			_, _, _, noMapa = a.alvoNoMapaLocal(mini, what, -1, -1)
+		}
+		if fs := a.feitosPendentes(); fs != "" && !noMapa {
+			if errCap == nil {
+				a.entregarQuadro(mini, jpg)
+			}
+			a.logf("clique em %q segurado: o modelo ainda não viu os cliques antecipados (%s)", what, fs)
+			a.marco("segurado", map[string]any{"alvo": what, "motivo": "cliques antecipados: " + fs})
+			return map[string]any{"ok": false, "ja_feito": true, "erro": "não cliquei: enquanto o usuário falava o Pilot já clicou em " + fs + ", nesta ordem. A tela anexa é a atual. Não repita esses cliques; peça de novo só o passo que ainda falta."}
+		}
+	}
+	// O modelo ao vivo está agindo de verdade: nesta fala o clique antecipado
+	// sai do caminho.
+	a.ceder()
 	if e := a.disjuntor(acao, c); e != "" {
 		return map[string]any{"ok": false, "bloqueado": true, "erro": e}
 	}
@@ -1358,7 +1405,11 @@ func (a *Agente) injetar(ctx context.Context, verbo, acao string, x, y, x2, y2 i
 	}
 	switch verbo {
 	case "click", "double", "rightclick":
-		a.marco("clique", map[string]any{"x": x, "y": y, "acao": verbo, "origem": "modelo"})
+		origem := str(args, "_origem")
+		if origem == "" {
+			origem = "modelo"
+		}
+		a.marco("clique", map[string]any{"x": x, "y": y, "acao": verbo, "origem": origem})
 	}
 	switch verbo {
 	case "click":

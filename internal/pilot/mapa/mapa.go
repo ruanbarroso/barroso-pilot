@@ -279,7 +279,27 @@ var corrigem = map[string]bool{
 // em Editar e depois em Excluir") o cursor fica em Editar, que é o passo que
 // vai acontecer primeiro; Casar daria Excluir.
 func Seguir(fala string, es []Elemento) (Achado, bool) {
+	return seguir(Palavras(fala), es)
+}
+
+// SeguirDe é Seguir olhando só o que foi dito a partir da palavra de posição
+// `de`: o que veio antes já foi tratado (clicado) e não volta a ser alvo. As
+// posições do Achado continuam contando do começo da fala.
+func SeguirDe(fala string, de int, es []Elemento) (Achado, bool) {
 	f := Palavras(fala)
+	if de < 0 {
+		de = 0
+	}
+	if de >= len(f) {
+		return Achado{}, false
+	}
+	ac, ok := seguir(f[de:], es)
+	ac.Ini += de
+	ac.Fim += de
+	return ac, ok
+}
+
+func seguir(f []string, es []Elemento) (Achado, bool) {
 	var atual Achado
 	tem := false
 	for k := 1; k <= len(f); k++ {

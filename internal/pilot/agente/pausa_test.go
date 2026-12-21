@@ -20,6 +20,7 @@ type hostFalso struct {
 	barra   host.Estado
 	ev      chan host.Evento
 	curs    []cursorVisto
+	clks    [][2]int // onde cada clique caiu
 }
 
 // cursorVisto é uma chamada a Cursor: onde o cursor do Pilot foi mandado.
@@ -42,6 +43,7 @@ func (h *hostFalso) Mover(x, y int) error { return nil }
 func (h *hostFalso) Clicar(x, y int, b host.Botao, n int) error {
 	h.mu.Lock()
 	h.cliques++
+	h.clks = append(h.clks, [2]int{x, y})
 	h.mu.Unlock()
 	return nil
 }
