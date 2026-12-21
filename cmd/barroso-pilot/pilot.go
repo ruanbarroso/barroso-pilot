@@ -8,7 +8,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ruanbarroso/barroso-pilot/internal/agentecfg"
@@ -17,6 +20,7 @@ import (
 	"github.com/ruanbarroso/barroso-pilot/internal/gateway"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/agente"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ferramentas"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/gravacao"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/mapa"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ouvido"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
@@ -30,8 +34,22 @@ func rodarPilot(log io.Writer, modo, audio, texto string, espera time.Duration) 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	// No macOS o overlay (AppKit) precisa que a thread principal rode o loop.
-	return plataforma.RodarPrincipal(func() int { return rodarPilotCtx(ctx, log, modo, audio, texto, espera) })
+	return plataforma.RodarPrincipal(func() int {
+		r := rodarPilotCtx(ctx, log, modo, audio, texto, espera)
+		// Sessão avulsa (--pilot): o processo acaba aqui, então espera o vídeo
+		// da gravação terminar de ser montado.
+		if g := ultimaGravacao.Load(); g != nil {
+			g.EsperarVideo()
+		}
+		return r
+	})
 }
+
+// ultimaGravacao é o gravador da sessão mais recente.
+var ultimaGravacao atomic.Pointer[gravacao.Gravador]
+
+// indicadorGravacao é opcional no host: o ponto vermelho do painel.
+type indicadorGravacao interface{ Gravando(ligado bool) }
 
 // rodarPilotCtx roda uma sessão até ctx terminar.
 func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string, espera time.Duration) int {
@@ -40,12 +58,45 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 		mostrarErro(log, "Não foi possível iniciar o Pilot", err)
 		return 1
 	}
-	h, err := plataforma.NovoHost()
+	hReal, err := plataforma.NovoHost()
 	if err != nil {
 		mostrarErro(log, "Não foi possível iniciar o Pilot", err)
 		return 1
 	}
-	defer h.Fechar()
+	defer hReal.Fechar()
+
+	// Gravação local da sessão (internal/pilot/gravacao): só em disco, nesta
+	// máquina. Ligada por padrão; "session_recording": false no config.json
+	// desliga, e o painel ou a voz ligam e desligam no meio da sessão.
+	pref := config.Carregar()
+	grav := gravacao.Novo(gravacao.Opcoes{
+		Raiz:   filepath.Join(config.Home(), "sessoes"),
+		Ligado: pref.GravarSessao(),
+		Video:  true,
+		Versao: Versao,
+		Log: func(f string, args ...any) {
+			fmt.Fprintf(log, "%s pilot: %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(f, args...))
+		},
+	})
+	ultimaGravacao.Store(grav)
+	h, comp := gravacao.Envolver(hReal, grav)
+	if ind, ok := hReal.(indicadorGravacao); ok {
+		grav.AoMudar(ind.Gravando)
+		ind.Gravando(grav.Ligado())
+	}
+	gctx, gcancel := context.WithCancel(ctx)
+	var gwg sync.WaitGroup
+	gwg.Add(1)
+	go func() {
+		defer gwg.Done()
+		grav.Rodar(gctx, comp.Quadro)
+	}()
+	// Ordem ao sair: para de capturar, fecha a gravação e só então o host.
+	defer func() {
+		gcancel()
+		gwg.Wait()
+		grav.Fechar()
+	}()
 
 	instr := ferramentas.Instrucao
 	if politica.ModoDe(modo) == politica.Cauteloso {
@@ -68,6 +119,10 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 	var localizar func(ctx context.Context, jpg []byte, alvo, contexto string) (float64, float64, bool, error)
 	saida := io.MultiWriter(log, os.Stderr)
 	cfg := agente.Config{Host: h, Mic: mic, Modo: politica.ModoDe(modo), Log: saida}
+	cfg.Evento = grav.Evento
+	cfg.Audio = grav.Audio
+	cfg.AudioResposta = grav.AudioResposta
+	cfg.Gravar = grav.Ligar
 	var ag *agente.Agente
 	if dest.Provider != config.ProviderGoogle {
 		gw := gateway.Novo(dest.BaseURL, dest.APIKey)

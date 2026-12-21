@@ -52,7 +52,11 @@ func run() int {
 	pilotTexto := flag.String("pilot-texto", "", "diagnóstico: manda este pedido digitado ao abrir a sessão")
 	pilotTempo := flag.Duration("pilot-tempo", 0, "diagnóstico: encerra a sessão depois deste tempo")
 	ditado := flag.Bool("ditado", false, "modo antigo: só ditado por voz (segure Ctrl+Alt), sem o copiloto")
+	sessaoResumo := flag.String("sessao-resumo", "", "gera resumo.png (quadros-chave + linha do tempo) e resumo.txt de uma sessão gravada; passe a pasta da sessão ou \"ultima\"")
 	flag.Parse()
+	if *sessaoResumo != "" {
+		return resumirSessao(*sessaoResumo)
+	}
 	if *pilot {
 		_ = os.MkdirAll(config.Home(), 0o700)
 		lf, _ := os.OpenFile(filepath.Join(config.Home(), "pilot.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
