@@ -424,6 +424,11 @@ func bundleInfoPlist() string {
 // variable contains the installing user's current key and is kept private by
 // the installer's 0600 atomic-file write.
 // stderrPath guarda panics do Go (o pilot.log só tem o que o app escreve).
+//
+// KeepAlive fica false de propósito: a atualização (atualizacao.relancar) mata
+// a instância recusada com `launchctl kill SIGKILL` e sobe a antiga por
+// kickstart; com KeepAlive o launchd ressuscitaria a versão ruim e brigaria
+// com o rollback. Recuperar de queda é papel do supervisor do próprio app.
 func LaunchAgentPlist(executable, apiKey, stderrPath string) (string, error) {
 	if strings.TrimSpace(executable) == "" || strings.TrimSpace(apiKey) == "" {
 		return "", errors.New("executável e PILOT_API_KEY são obrigatórios")
