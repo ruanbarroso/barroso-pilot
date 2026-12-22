@@ -131,6 +131,11 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 			fmt.Fprintf(log, "%s pilot: não guardei a velocidade: %v\n", time.Now().Format("15:04:05.000"), err)
 		}
 	}
+	cfg.Quietude = politica.Quietude{
+		Ponteiro: time.Duration(pref.QuietudePonteiroMs) * time.Millisecond,
+		Teclado:  time.Duration(pref.QuietudeTecladoMs) * time.Millisecond,
+		Clique:   time.Duration(pref.QuietudeCliqueMs) * time.Millisecond,
+	}
 	var ag *agente.Agente
 	if dest.Provider != config.ProviderGoogle {
 		gw := gateway.Novo(dest.BaseURL, dest.APIKey)

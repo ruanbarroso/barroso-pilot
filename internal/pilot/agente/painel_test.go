@@ -190,7 +190,7 @@ func TestUsuarioContinuaMexendoAdiaRetomada(t *testing.T) {
 	defer func() { parar(); RetomaApos = old }()
 	fim := time.Now().Add(2 * time.Second)
 	for time.Now().Before(fim) {
-		a.ultimoUsuario.Store(time.Now().UnixNano())
+		a.ativ.Marcar(politica.Ponteiro, time.Now())
 		time.Sleep(100 * time.Millisecond)
 	}
 	a.mu.Lock()
@@ -268,5 +268,24 @@ func TestClicarNoPainelNaoEhOUsuarioAssumindo(t *testing.T) {
 	defer a.mu.Unlock()
 	if !a.pausado || a.pausaSuave {
 		t.Fatalf("Esc 2x é pausa dura: pausado=%v suave=%v", a.pausado, a.pausaSuave)
+	}
+}
+
+func TestQuietudePorTipoSeguraRetomada(t *testing.T) {
+	old := RetomaApos
+	RetomaApos = 50 * time.Millisecond
+	a, _, _ := novoComPainel()
+	// teclado exige 3 s; mouse e clique usam o padrão (50 ms)
+	a.c.Quietude = politica.Quietude{Teclado: 3 * time.Second}
+	a.pausarSuave("teste")
+	a.tratarEvento(host.Evento{Tipo: host.TeclaDesceu, Tecla: "outra"})
+	parar := rodarRetomar(a)
+	defer func() { parar(); RetomaApos = old }()
+	time.Sleep(1500 * time.Millisecond)
+	a.mu.Lock()
+	p := a.pausado
+	a.mu.Unlock()
+	if !p {
+		t.Fatal("tecla recente: a quietude do teclado (3 s) ainda não passou")
 	}
 }

@@ -156,3 +156,24 @@ func TestDefinirCampoPreservaOResto(t *testing.T) {
 		t.Fatalf("o arquivo inválido foi alterado: %s", b)
 	}
 }
+
+func TestCarregarLeOpcoesAvancadasDoPilot(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("BARROSO_PILOT_HOME", d)
+	js := `{"pointer_quiet_ms":2000,"keyboard_quiet_ms":7000,"click_quiet_ms":4000,
+"app_allow":["com.apple.Safari"],"app_deny":["com.apple.keychainaccess"],
+"frame_rate":2,"risk_classifier":"on"}`
+	if err := os.WriteFile(filepath.Join(d, "config.json"), []byte(js), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := Carregar()
+	if p.QuietudePonteiroMs != 2000 || p.QuietudeTecladoMs != 7000 || p.QuietudeCliqueMs != 4000 {
+		t.Fatalf("quietude: %+v", p)
+	}
+	if !reflect.DeepEqual(p.AppsPermitidos, []string{"com.apple.Safari"}) || !reflect.DeepEqual(p.AppsNegados, []string{"com.apple.keychainaccess"}) {
+		t.Fatalf("apps: %+v", p)
+	}
+	if p.QuadrosPorSegundo != 2 || p.ClassificadorRisco != "on" {
+		t.Fatalf("fps/classificador: %+v", p)
+	}
+}

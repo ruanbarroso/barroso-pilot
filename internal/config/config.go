@@ -44,6 +44,26 @@ type Preferencias struct {
 	// Velocidade do Pilot: "deliberate", "balanced" (padrão) ou "fast". O
 	// botão de velocidade do painel e a voz ("modo rápido") gravam aqui.
 	Velocidade string `json:"speed,omitempty"`
+
+	// Quietude (ms) que o usuário precisa ficar parado, por tipo de entrada,
+	// para uma pausa suave do Pilot acabar. 0 = padrão (5 s).
+	QuietudePonteiroMs int `json:"pointer_quiet_ms,omitempty"`
+	QuietudeTecladoMs  int `json:"keyboard_quiet_ms,omitempty"`
+	QuietudeCliqueMs   int `json:"click_quiet_ms,omitempty"`
+
+	// AppsPermitidos e AppsNegados filtram em qual aplicativo o Pilot pode agir
+	// (id do pacote no macOS, ex. com.apple.Safari; nome do .exe no Windows).
+	// Negados vale sempre; com Permitidos preenchida, só os dela valem.
+	AppsPermitidos []string `json:"app_allow,omitempty"`
+	AppsNegados    []string `json:"app_deny,omitempty"`
+
+	// QuadrosPorSegundo é o ritmo máximo do vídeo da tela enviado ao modelo
+	// enquanto o Pilot age (0 = padrão do agente; limitado a 1..4).
+	QuadrosPorSegundo float64 `json:"frame_rate,omitempty"`
+
+	// ClassificadorRisco liga o classificador assíncrono de risco das ações
+	// ("on"); vazio ou "off" = desligado.
+	ClassificadorRisco string `json:"risk_classifier,omitempty"`
 }
 
 // GravarSessao diz se a sessão do Pilot deve ser gravada em disco (padrão: sim).
@@ -119,6 +139,13 @@ func Carregar() Preferencias {
 	p.ModoTrava = disk.ModoTrava
 	p.Gravacao = disk.Gravacao
 	p.Velocidade = disk.Velocidade
+	p.QuietudePonteiroMs = disk.QuietudePonteiroMs
+	p.QuietudeTecladoMs = disk.QuietudeTecladoMs
+	p.QuietudeCliqueMs = disk.QuietudeCliqueMs
+	p.AppsPermitidos = disk.AppsPermitidos
+	p.AppsNegados = disk.AppsNegados
+	p.QuadrosPorSegundo = disk.QuadrosPorSegundo
+	p.ClassificadorRisco = disk.ClassificadorRisco
 	return p
 }
 

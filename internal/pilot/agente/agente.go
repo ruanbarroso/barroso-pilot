@@ -85,6 +85,10 @@ type Config struct {
 	// AoMudarVelocidade é chamado quando o usuário troca a velocidade pelo
 	// painel ou pela voz, para a escolha ser guardada. Pode ser nil.
 	AoMudarVelocidade func(v Velocidade)
+	// Quietude é quanto o usuário precisa ficar parado, por tipo de entrada
+	// (mouse, teclado, clique), para uma pausa suave acabar. Campo zerado =
+	// RetomaApos.
+	Quietude politica.Quietude
 }
 
 // Agente é uma sessão de copiloto.
@@ -148,9 +152,10 @@ type Agente struct {
 	// sozinha depois de um tempo parado; Stop e Esc 2x só terminam por fala
 	// ou texto novo.
 	pausaSuave bool
-	// ultimoUsuario é o instante (UnixNano) da última entrada do usuário.
-	ultimoUsuario atomic.Int64
-	balaoSeq      atomic.Int64
+	// ativ guarda o último instante de cada tipo de entrada do usuário
+	// (ponteiro, teclado, clique) para medir a quietude por tipo.
+	ativ     politica.Atividade
+	balaoSeq atomic.Int64
 
 	// raiz é o contexto da Run, para o trabalho disparado pela fala parcial.
 	raiz context.Context
@@ -649,8 +654,19 @@ func (a *Agente) laçoEntrada(ctx context.Context) {
 	}
 }
 
+// tipoEntrada classifica um evento do usuário para a quietude por tipo.
+func tipoEntrada(t host.TipoEvento) politica.Tipo {
+	switch t {
+	case host.TeclaDesceu:
+		return politica.Teclado
+	case host.BotaoDesceu:
+		return politica.Clique
+	}
+	return politica.Ponteiro
+}
+
 func (a *Agente) tratarEvento(e host.Evento) {
-	a.ultimoUsuario.Store(time.Now().UnixNano())
+	a.ativ.Marcar(tipoEntrada(e.Tipo), time.Now())
 	if e.Tipo == host.TeclaDesceu {
 		a.mu.Lock()
 		conf := a.conf
@@ -711,7 +727,7 @@ func (a *Agente) laçoMouse(ctx context.Context) {
 		mexeu := err == nil && a.arb.Mexeu(x, y)
 		a.inj.Unlock()
 		if mexeu {
-			a.ultimoUsuario.Store(time.Now().UnixNano())
+			a.ativ.Marcar(politica.Ponteiro, time.Now())
 			a.pausarSuave("você mexeu no mouse")
 		}
 	}
@@ -793,7 +809,7 @@ func (a *Agente) laçoRetomar(ctx context.Context) {
 		a.mu.Lock()
 		suave := a.pausado && a.pausaSuave && a.conf == nil
 		a.mu.Unlock()
-		if !suave || time.Since(time.Unix(0, a.ultimoUsuario.Load())) < RetomaApos {
+		if !suave || !a.ativ.Parado(a.c.Quietude.Preencher(RetomaApos), time.Now()) {
 			continue
 		}
 		a.mu.Lock()
