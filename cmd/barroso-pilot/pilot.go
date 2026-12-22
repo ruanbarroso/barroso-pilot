@@ -26,6 +26,7 @@ import (
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/ouvido"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/sessao"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/tarefas"
 	"github.com/ruanbarroso/barroso-pilot/internal/plataforma"
 )
 
@@ -103,6 +104,15 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 	if politica.ModoDe(modo) == politica.Cauteloso {
 		instr += ferramentas.InstrucaoCautelosa
 	}
+	// Tarefas persistentes: o que ficou pela metade na sessão anterior entra no
+	// prompt, e o Pilot só retoma quando o usuário pedir. "persist_tasks": false
+	// no config.json desliga.
+	var repoTarefas *tarefas.Repo
+	if pref.GuardarTarefas() {
+		repoTarefas = &tarefas.Repo{Dir: filepath.Join(config.Home(), "tarefas")}
+		repoTarefas.Podar(20, 7*24*time.Hour)
+		instr += tarefas.Prompt(repoTarefas.Recuperar(24*time.Hour, 3), time.Now())
+	}
 	sc := sessao.Config{Chave: dest.APIKey, Modelo: "barroso-live", Instrucao: instr + agentecfg.Extra(), Ferramentas: ferramentas.Declaracoes()}
 	if dest.Provider == config.ProviderGoogle {
 		sc.Base, sc.Modelo = sessao.HostGoog, dest.Modelo
@@ -137,6 +147,7 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 		Teclado:  time.Duration(pref.QuietudeTecladoMs) * time.Millisecond,
 		Clique:   time.Duration(pref.QuietudeCliqueMs) * time.Millisecond,
 	}
+	cfg.Tarefas = repoTarefas
 	cfg.QuadrosPorSegundo = pref.QuadrosPorSegundo
 	cfg.Apps = politica.Apps{Permitidos: pref.AppsPermitidos, Negados: pref.AppsNegados}
 	var ag *agente.Agente

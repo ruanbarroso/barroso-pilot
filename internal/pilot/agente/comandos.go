@@ -436,6 +436,7 @@ func (a *Agente) definirTitulo(t string, provisorio bool) {
 	}
 	a.titulo = t
 	a.mu.Unlock()
+	a.atualizarTarefa(t)
 	origem := "modelo"
 	if provisorio {
 		origem = "pilot"

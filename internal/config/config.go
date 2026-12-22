@@ -64,6 +64,15 @@ type Preferencias struct {
 	// ClassificadorRisco liga o classificador assíncrono de risco das ações
 	// ("on"); vazio ou "off" = desligado.
 	ClassificadorRisco string `json:"risk_classifier,omitempty"`
+
+	// PersistirTarefas guarda a tarefa em curso em <home>/tarefas para retomar
+	// depois de fechar o Pilot. Ausente = ligado; false desliga.
+	PersistirTarefas *bool `json:"persist_tasks,omitempty"`
+}
+
+// GuardarTarefas diz se as tarefas do Pilot ficam em disco (padrão: sim).
+func (p Preferencias) GuardarTarefas() bool {
+	return p.PersistirTarefas == nil || *p.PersistirTarefas
 }
 
 // GravarSessao diz se a sessão do Pilot deve ser gravada em disco (padrão: sim).
@@ -146,6 +155,7 @@ func Carregar() Preferencias {
 	p.AppsNegados = disk.AppsNegados
 	p.QuadrosPorSegundo = disk.QuadrosPorSegundo
 	p.ClassificadorRisco = disk.ClassificadorRisco
+	p.PersistirTarefas = disk.PersistirTarefas
 	return p
 }
 

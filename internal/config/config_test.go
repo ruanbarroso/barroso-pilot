@@ -162,7 +162,7 @@ func TestCarregarLeOpcoesAvancadasDoPilot(t *testing.T) {
 	t.Setenv("BARROSO_PILOT_HOME", d)
 	js := `{"pointer_quiet_ms":2000,"keyboard_quiet_ms":7000,"click_quiet_ms":4000,
 "app_allow":["com.apple.Safari"],"app_deny":["com.apple.keychainaccess"],
-"frame_rate":2,"risk_classifier":"on"}`
+"frame_rate":2,"risk_classifier":"on","persist_tasks":false}`
 	if err := os.WriteFile(filepath.Join(d, "config.json"), []byte(js), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -175,5 +175,11 @@ func TestCarregarLeOpcoesAvancadasDoPilot(t *testing.T) {
 	}
 	if p.QuadrosPorSegundo != 2 || p.ClassificadorRisco != "on" {
 		t.Fatalf("fps/classificador: %+v", p)
+	}
+	if p.GuardarTarefas() {
+		t.Fatal("persist_tasks=false deve desligar")
+	}
+	if !(Preferencias{}).GuardarTarefas() {
+		t.Fatal("padrão: guarda tarefas")
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/mapa"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/politica"
 	"github.com/ruanbarroso/barroso-pilot/internal/pilot/sessao"
+	"github.com/ruanbarroso/barroso-pilot/internal/pilot/tarefas"
 )
 
 // Mic entrega PCM s16le 16 kHz mono em blocos.
@@ -97,6 +98,9 @@ type Config struct {
 	Classificar func(ctx context.Context, descricao, app string) (politica.NivelRisco, string, error)
 	// RiscoEspera é quanto a ação espera o classificador. 0 = 2s.
 	RiscoEspera time.Duration
+	// Tarefas guarda a tarefa em curso no disco, para retomar após fechar ou
+	// cair. nil desliga a persistência.
+	Tarefas *tarefas.Repo
 	// QuadrosPorSegundo é o ritmo máximo do vídeo enquanto há atividade
 	// (1 a 4). 0 = 1 por segundo. Só vai quadro quando a tela mudou.
 	QuadrosPorSegundo float64
@@ -200,7 +204,8 @@ type Agente struct {
 	desfezEm      time.Time
 	desfezAvisado bool
 	// titulo é o título da tarefa em curso mostrado na pílula.
-	titulo string
+	titulo   string
+	tarefaID string // id da tarefa persistida em curso (sob mu)
 	// fechar encerra a Run (botão de onda sonora do painel).
 	fechar context.CancelFunc
 }
@@ -280,6 +285,7 @@ func (a *Agente) Run(ctx context.Context) error {
 	go a.vigiar(ctx, cancel)
 	<-ctx.Done()
 	a.wg.Wait()
+	a.pausarTarefa()
 	a.limparTitulo()
 	a.c.Host.Limpar()
 	a.c.Host.Cursor(0, 0, false)
@@ -931,6 +937,7 @@ func (a *Agente) pausar(motivo string, duro bool) {
 	}
 	if limpar {
 		a.c.Host.Limpar()
+		a.pausarTarefa()
 		a.limparTitulo()
 	}
 	a.c.Host.Cursor(0, 0, false)
@@ -1203,6 +1210,7 @@ func (a *Agente) executar(ctx context.Context, c sessao.Chamada) map[string]any 
 		a.agindoAte = time.Time{}
 		a.mu.Unlock()
 		a.c.Host.Cursor(0, 0, false)
+		a.encerrarTarefa(t, falhou)
 		a.limparTitulo()
 		a.mostrarResposta(est, t)
 		return map[string]any{"ok": true}
@@ -1458,6 +1466,9 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	a.mu.Unlock()
 	if pausado {
 		return map[string]any{"ok": false, "erro": "o usuário assumiu o controle logo depois da ação"}
+	}
+	if politica.AcaoMutante(verbo) {
+		a.anotarTarefa(desc)
 	}
 	r := map[string]any{"ok": true, "tela_mudou": mudou}
 	if mx >= 0 {

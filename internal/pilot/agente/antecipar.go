@@ -139,7 +139,8 @@ func (a *Agente) falaNova() {
 	}
 	a.mu.Unlock()
 	if !ocupado {
-		// Pedido novo com o Pilot parado: o título da tarefa anterior sai.
+		// Pedido novo com o Pilot parado: a tarefa anterior fica pausada.
+		a.pausarTarefa()
 		a.limparTitulo()
 	}
 }
