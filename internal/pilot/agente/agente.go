@@ -97,6 +97,9 @@ type Config struct {
 	Classificar func(ctx context.Context, descricao, app string) (politica.NivelRisco, string, error)
 	// RiscoEspera é quanto a ação espera o classificador. 0 = 2s.
 	RiscoEspera time.Duration
+	// QuadrosPorSegundo é o ritmo máximo do vídeo enquanto há atividade
+	// (1 a 4). 0 = 1 por segundo. Só vai quadro quando a tela mudou.
+	QuadrosPorSegundo float64
 	// Apps limita em quais aplicativos o Pilot age (permitidos e negados).
 	// Vale só para ações que mudam algo (clique, digitação, atalho...), olhando
 	// o app em primeiro plano. Vazio = sem limite.
@@ -763,7 +766,8 @@ func (a *Agente) capturarMira(mx, my int) (captura.Miniatura, []byte, error) {
 }
 
 func (a *Agente) laçoFrames(ctx context.Context) {
-	t := time.NewTicker(500 * time.Millisecond)
+	gapAtivo, gapParado, passo := ritmoQuadros(a.c.QuadrosPorSegundo)
+	t := time.NewTicker(passo)
 	defer t.Stop()
 	for {
 		forcado := false
@@ -778,9 +782,9 @@ func (a *Agente) laçoFrames(ctx context.Context) {
 		ativo := time.Since(a.falouEm) < 8*time.Second || time.Since(a.acaoEm) < 8*time.Second
 		envEm, ultimo := a.envEm, a.ultimoEnv
 		a.mu.Unlock()
-		gap := 2 * time.Second
+		gap := gapParado
 		if ativo {
-			gap = time.Second
+			gap = gapAtivo
 		}
 		if !forcado && time.Since(envEm) < gap {
 			continue
