@@ -3,6 +3,7 @@
 package plataforma
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -18,6 +19,20 @@ type FocoSnapshot struct {
 
 func (f FocoSnapshot) String() string {
 	return fmt.Sprintf("app=%q bundle=%q pid=%d metadataError=%q", f.App, f.BundleID, f.PID, f.MetadataError)
+}
+
+// appEmFocoAtual devolve o app em primeiro plano para o filtro de apps do
+// agente. Só dá erro quando o SO não disse nem o app nem o pacote.
+func appEmFocoAtual() (bundle, nome string, err error) {
+	f := FocoAtual()
+	if f.App == "" && f.BundleID == "" {
+		msg := f.MetadataError
+		if msg == "" {
+			msg = "sem app em primeiro plano"
+		}
+		return "", "", errors.New(msg)
+	}
+	return f.BundleID, f.App, nil
 }
 
 // DiagnosticoColagem registra em que etapa a entrega falhou, foco, clipboard,

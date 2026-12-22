@@ -74,6 +74,9 @@ func NovoHost() (host.Host, error) {
 	return hw, nil
 }
 
+// AppEmFoco diz qual app está em primeiro plano (host.AppFrontal).
+func (h *HostWindows) AppEmFoco() (string, string, error) { return appEmFocoAtual() }
+
 func (h *HostWindows) Fechar() {
 	h.fecha.Do(func() {
 		h.ent.Fechar()

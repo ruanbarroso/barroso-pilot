@@ -89,6 +89,10 @@ type Config struct {
 	// (mouse, teclado, clique), para uma pausa suave acabar. Campo zerado =
 	// RetomaApos.
 	Quietude politica.Quietude
+	// Apps limita em quais aplicativos o Pilot age (permitidos e negados).
+	// Vale só para ações que mudam algo (clique, digitação, atalho...), olhando
+	// o app em primeiro plano. Vazio = sem limite.
+	Apps politica.Apps
 }
 
 // Agente é uma sessão de copiloto.
@@ -407,6 +411,32 @@ func (a *Agente) armarCerca(motivo string) {
 		_ = cn.Texto(c, "[sistema] "+motivo+avisoCerca)
 		cancel()
 	}
+}
+
+// recusarPorApp aplica a lista de apps permitidos e negados à ação que muda
+// algo. Devolve a resposta de recusa, ou nil se pode seguir. Quando o host não
+// sabe dizer o app em primeiro plano, quem decide é a política para app
+// desconhecido (recusa só se houver lista de permitidos).
+func (a *Agente) recusarPorApp(verbo string) map[string]any {
+	if a.c.Apps.Vazio() || !politica.AcaoMutante(verbo) {
+		return nil
+	}
+	var bundle, nome string
+	if h, ok := a.c.Host.(host.AppFrontal); ok {
+		b, n, err := h.AppEmFoco()
+		if err != nil {
+			a.logf("app em primeiro plano desconhecido: %v", err)
+		} else {
+			bundle, nome = b, n
+		}
+	}
+	ok, motivo := a.c.Apps.Avaliar(bundle, nome)
+	if ok {
+		return nil
+	}
+	a.aviso(host.Verificando, "Bloqueado: "+motivo, "bloqueio-app")
+	a.marco("app_bloqueado", map[string]any{"bundle": bundle, "app": nome})
+	return map[string]any{"ok": false, "bloqueado": true, "erro": motivo + ". Não aja neste app; avise o usuário ou peça para ele trocar de app."}
 }
 
 // recusarPelaCerca devolve a resposta da ferramenta quando a cerca está armada
@@ -1258,6 +1288,9 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	x2, y2 := a.px(c.Args, "x2", "y2")
 	if e := a.refinarAlvo(ctx, acao, c.Args, &x, &y); e != "" {
 		return map[string]any{"ok": false, "erro": e}
+	}
+	if r := a.recusarPorApp(verbo); r != nil {
+		return r
 	}
 	v := politica.Avaliar(a.c.Modo, politica.Acao{Verbo: verbo, Texto: texto, Risco: risco})
 	desc := descrever(acao, str(c.Args, "what"), texto)

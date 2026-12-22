@@ -1,6 +1,7 @@
 package gravacao
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -144,6 +145,15 @@ func (c *Compositor) Ritmo(barras int, nome string) {
 	if p, ok := c.Host.(host.PainelRitmo); ok {
 		p.Ritmo(barras, nome)
 	}
+}
+
+// AppEmFoco repassa a pergunta ao host real. Se ele não sabe responder, devolve
+// erro e o agente decide pelo que a política de apps manda para app desconhecido.
+func (c *Compositor) AppEmFoco() (string, string, error) {
+	if p, ok := c.Host.(host.AppFrontal); ok {
+		return p.AppEmFoco()
+	}
+	return "", "", errors.New("host não informa o app em primeiro plano")
 }
 
 // Rotulo é o nome do estado mostrado na pílula gravada.

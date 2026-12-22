@@ -140,6 +140,14 @@ type PainelRitmo interface {
 	Ritmo(barras int, nome string)
 }
 
+// AppFrontal é opcional no host: diz qual app está em primeiro plano, para o
+// filtro de apps permitidos e negados (config app_allow e app_deny). bundle é o
+// id do pacote no macOS; nome é o nome do app (macOS) ou do executável
+// (Windows, Linux). Devolve erro quando o SO não informa.
+type AppFrontal interface {
+	AppEmFoco() (bundle, nome string, err error)
+}
+
 // TipoEvento de entrada do usuário.
 type TipoEvento int
 

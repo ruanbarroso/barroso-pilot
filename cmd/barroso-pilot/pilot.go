@@ -136,6 +136,7 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 		Teclado:  time.Duration(pref.QuietudeTecladoMs) * time.Millisecond,
 		Clique:   time.Duration(pref.QuietudeCliqueMs) * time.Millisecond,
 	}
+	cfg.Apps = politica.Apps{Permitidos: pref.AppsPermitidos, Negados: pref.AppsNegados}
 	var ag *agente.Agente
 	if dest.Provider != config.ProviderGoogle {
 		gw := gateway.Novo(dest.BaseURL, dest.APIKey)
