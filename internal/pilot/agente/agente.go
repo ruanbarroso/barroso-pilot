@@ -152,6 +152,12 @@ type Agente struct {
 	// sozinha depois de um tempo parado; Stop e Esc 2x só terminam por fala
 	// ou texto novo.
 	pausaSuave bool
+	// cerca marca (UnixNano) quando uma reconexão ou pausa armou a cerca de
+	// quadro: a próxima ação com coordenadas é recusada uma vez e devolve a tela
+	// atual, para o modelo não agir com coordenadas de uma tela que já mudou.
+	// Vale por cercaValidade.
+	cerca atomic.Int64
+
 	// ativ guarda o último instante de cada tipo de entrada do usuário
 	// (ponteiro, teclado, clique) para medir a quietude por tipo.
 	ativ     politica.Atividade
@@ -376,12 +382,51 @@ func (a *Agente) reconectar(ctx context.Context) {
 			continue
 		}
 		a.ouvindo()
+		a.armarCerca("A conexão com o modelo foi refeita.")
 		select {
 		case a.forcar <- struct{}{}:
 		default:
 		}
 		return
 	}
+}
+
+// cercaValidade é por quanto tempo a cerca de quadro fica armada.
+const cercaValidade = 30 * time.Second
+
+// avisoCerca é o que o modelo ouve quando a cerca arma: o que ele pediu antes
+// pode já ter sido feito e as coordenadas que ele tem podem estar velhas.
+const avisoCerca = " Ações pedidas antes podem já ter sido executadas: não repita nada às cegas. Olhe a tela atual e use só coordenadas dela."
+
+// armarCerca liga a cerca de quadro e avisa o modelo (motivo = o que mudou).
+func (a *Agente) armarCerca(motivo string) {
+	a.cerca.Store(time.Now().UnixNano())
+	a.marco("cerca", map[string]any{"motivo": motivo})
+	if cn := a.conn_(); cn != nil {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = cn.Texto(c, "[sistema] "+motivo+avisoCerca)
+		cancel()
+	}
+}
+
+// recusarPelaCerca devolve a resposta da ferramenta quando a cerca está armada
+// e a ação usa coordenadas; desarma a cerca e anexa a tela atual. nil = segue.
+func (a *Agente) recusarPelaCerca(acao string) map[string]any {
+	switch acao {
+	case "click", "double_click", "right_click", "drag", "scroll", "move":
+	default:
+		return nil
+	}
+	em := a.cerca.Swap(0)
+	if em == 0 || time.Since(time.Unix(0, em)) > cercaValidade {
+		return nil
+	}
+	if mini, jpg, err := a.capturar(); err == nil {
+		a.entregarQuadro(mini, jpg)
+	}
+	a.logf("cerca de quadro: %s recusado uma vez, tela atual enviada", acao)
+	a.marco("segurado", map[string]any{"alvo": acao, "motivo": "cerca de quadro"})
+	return map[string]any{"ok": false, "cerca": true, "erro": "não executei: a tela pode ter mudado desde o que você viu (reconexão ou pausa). A tela anexa é a atual. Confira as coordenadas nela e refaça o pedido só se ainda fizer sentido; não repita às cegas."}
 }
 
 // vigiar encerra a Run se a conexão não voltar em 2 min.
@@ -822,9 +867,10 @@ func (a *Agente) laçoRetomar(ctx context.Context) {
 		a.logf("pausa suave terminou: usuário parado")
 		a.marco("retomou", map[string]any{"por": "usuário parado"})
 		a.ouvindo()
+		a.cerca.Store(time.Now().UnixNano())
 		if cn := a.conn_(); cn != nil {
 			c, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = cn.Texto(c, "[sistema] O usuário parou de mexer no computador. Olhe a tela antes de qualquer ação; se a tarefa ainda faz sentido, continue, senão pergunte.")
+			_ = cn.Texto(c, "[sistema] O usuário parou de mexer no computador. Olhe a tela antes de qualquer ação; se a tarefa ainda faz sentido, continue, senão pergunte."+avisoCerca)
 			cancel()
 		}
 		select {
@@ -1160,6 +1206,9 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 	}
 	// Título da tarefa, escrito pelo modelo na primeira ação do pedido.
 	a.definirTitulo(str(c.Args, "title"), false)
+	if r := a.recusarPelaCerca(acao); r != nil {
+		return r
+	}
 	if acao == "press" && a.jaDesfez(str(c.Args, "text")) {
 		a.logf("press %q: o Pilot já desfez pela ordem de voz", str(c.Args, "text"))
 		return map[string]any{"ok": true, "ja_feito": true, "nota": "o Pilot já apertou o atalho de desfazer quando o usuário disse \"desfaz\". Não aperte de novo; olhe a tela."}

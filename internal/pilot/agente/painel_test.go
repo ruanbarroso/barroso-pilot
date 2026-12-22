@@ -2,6 +2,7 @@ package agente
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -287,5 +288,65 @@ func TestQuietudePorTipoSeguraRetomada(t *testing.T) {
 	a.mu.Unlock()
 	if !p {
 		t.Fatal("tecla recente: a quietude do teclado (3 s) ainda não passou")
+	}
+}
+
+func TestCercaRecusaPrimeiraAcaoDepoisDeReconectar(t *testing.T) {
+	a, h, c := novoComPainel()
+	a.armarCerca("A conexão com o modelo foi refeita.")
+	if !strings.Contains(c.ultimoTexto(), "não repita nada às cegas") {
+		t.Fatalf("o modelo deve ser avisado: %q", c.ultimoTexto())
+	}
+	r := a.agirSemMarca(context.Background(), clicar())
+	if r["ok"] == true || r["cerca"] != true || h.cliques != 0 {
+		t.Fatalf("a primeira ação com coordenadas deve ser recusada: %v cliques=%d", r, h.cliques)
+	}
+	a.mu.Lock()
+	temQuadro := len(a.quadroResp) > 0
+	a.mu.Unlock()
+	if !temQuadro {
+		t.Fatal("a recusa deve levar a tela atual")
+	}
+	r = a.agirSemMarca(context.Background(), clicar())
+	if r["cerca"] == true {
+		t.Fatalf("a cerca vale uma vez só: %v", r)
+	}
+	if h.cliques != 1 {
+		t.Fatalf("a segunda ação deve executar, cliques=%d", h.cliques)
+	}
+}
+
+func TestCercaNaoSegurarAcaoSemCoordenada(t *testing.T) {
+	a, _, _ := novoComPainel()
+	a.armarCerca("teste")
+	if r := a.recusarPelaCerca("press"); r != nil {
+		t.Fatalf("press não usa coordenadas: %v", r)
+	}
+	if r := a.recusarPelaCerca("click"); r == nil {
+		t.Fatal("a cerca deveria continuar armada para o click")
+	}
+}
+
+func TestCercaExpira(t *testing.T) {
+	a, _, _ := novoComPainel()
+	a.cerca.Store(time.Now().Add(-2 * cercaValidade).UnixNano())
+	if r := a.recusarPelaCerca("click"); r != nil {
+		t.Fatalf("cerca velha não pode recusar: %v", r)
+	}
+}
+
+func TestRetomadaDePausaSuaveArmaCerca(t *testing.T) {
+	old := RetomaApos
+	RetomaApos = 50 * time.Millisecond
+	a, _, c := novoComPainel()
+	a.pausarSuave("teste")
+	parar := rodarRetomar(a)
+	defer func() { parar(); RetomaApos = old }()
+	time.Sleep(1300 * time.Millisecond)
+	if a.cerca.Load() == 0 {
+		t.Fatal("ao retomar, a cerca deve armar")
+	}
+	if !strings.Contains(c.ultimoTexto(), "não repita nada às cegas") {
+		t.Fatalf("aviso = %q", c.ultimoTexto())
 	}
 }

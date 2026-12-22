@@ -211,6 +211,8 @@ func TestVelocidadePorVozEPeloPainel(t *testing.T) {
 	a.falaNova()
 	a.AoParcial("Modo rápido")
 	esperar(t, func() bool { return a.Velocidade() == Rapida })
+	// o balão sai logo depois de a velocidade ser gravada: espera, não confere já
+	esperar(t, func() bool { return hp.balao("velocidade") != "" })
 	if hp.balao("velocidade") == "" {
 		t.Error("o painel devia avisar a troca de velocidade")
 	}
