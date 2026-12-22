@@ -89,6 +89,14 @@ type Config struct {
 	// (mouse, teclado, clique), para uma pausa suave acabar. Campo zerado =
 	// RetomaApos.
 	Quietude politica.Quietude
+	// Classificar é uma segunda opinião de risco, de um modelo rápido e
+	// separado das regras da política. Opcional (nil = desligado). Roda em
+	// paralelo à preparação da ação, só nas que mudam algo. Erro, resposta
+	// ilegível ou estouro de RiscoEspera deixam a ação seguir (a falha do
+	// classificador não trava o usuário); nivel "alto" pede confirmação.
+	Classificar func(ctx context.Context, descricao, app string) (politica.NivelRisco, string, error)
+	// RiscoEspera é quanto a ação espera o classificador. 0 = 2s.
+	RiscoEspera time.Duration
 	// Apps limita em quais aplicativos o Pilot age (permitidos e negados).
 	// Vale só para ações que mudam algo (clique, digitação, atalho...), olhando
 	// o app em primeiro plano. Vazio = sem limite.
@@ -411,6 +419,82 @@ func (a *Agente) armarCerca(motivo string) {
 		_ = cn.Texto(c, "[sistema] "+motivo+avisoCerca)
 		cancel()
 	}
+}
+
+// resultadoRisco é a resposta do classificador de risco.
+type resultadoRisco struct {
+	nivel  politica.NivelRisco
+	motivo string
+	err    error
+}
+
+// classificarRisco dispara o classificador em paralelo. Devolve nil quando não
+// há classificador ou a ação não muda nada.
+func (a *Agente) classificarRisco(ctx context.Context, verbo, desc string) <-chan resultadoRisco {
+	if a.c.Classificar == nil || !politica.AcaoMutante(verbo) {
+		return nil
+	}
+	espera := a.c.RiscoEspera
+	if espera <= 0 {
+		espera = 2 * time.Second
+	}
+	ch := make(chan resultadoRisco, 1)
+	app := ""
+	if h, ok := a.c.Host.(host.AppFrontal); ok {
+		if b, n, err := h.AppEmFoco(); err == nil {
+			app = n
+			if app == "" {
+				app = b
+			}
+		}
+	}
+	go func() {
+		cx, cancel := context.WithTimeout(ctx, espera)
+		defer cancel()
+		n, m, err := a.c.Classificar(cx, desc, app)
+		if err == nil && cx.Err() != nil {
+			err = cx.Err() // resposta fora do prazo não vale
+		}
+		ch <- resultadoRisco{n, m, err}
+	}()
+	return ch
+}
+
+// aguardarRisco espera o classificador até RiscoEspera. Devolve a resposta de
+// recusa se o risco é alto e o usuário não confirmou; nil = pode executar.
+func (a *Agente) aguardarRisco(ctx context.Context, ch <-chan resultadoRisco, desc string) map[string]any {
+	if ch == nil {
+		return nil
+	}
+	espera := a.c.RiscoEspera
+	if espera <= 0 {
+		espera = 2 * time.Second
+	}
+	var r resultadoRisco
+	select {
+	case r = <-ch:
+	case <-time.After(espera + 200*time.Millisecond):
+		a.logf("classificador de risco não respondeu a tempo; seguindo")
+		return nil
+	case <-ctx.Done():
+		return map[string]any{"ok": false, "erro": "cancelado"}
+	}
+	if r.err != nil {
+		a.logf("classificador de risco falhou: %v; seguindo", r.err)
+		return nil
+	}
+	if r.nivel != politica.RiscoAlto {
+		return nil
+	}
+	motivo := r.motivo
+	if motivo == "" {
+		motivo = "o classificador de risco marcou como alto"
+	}
+	a.marco("risco_alto", map[string]any{"acao": desc, "motivo": motivo})
+	if a.confirmar(ctx, desc, motivo) {
+		return nil
+	}
+	return map[string]any{"ok": false, "negado": true, "erro": "o usuário não confirmou (ou não respondeu) uma ação de risco alto: " + motivo + ". Não insista; pergunte o que fazer."}
 }
 
 // recusarPorApp aplica a lista de apps permitidos e negados à ação que muda
@@ -1318,8 +1402,13 @@ func (a *Agente) agirSemMarca(ctx context.Context, c sessao.Chamada) map[string]
 		return map[string]any{"ok": false, "erro": "cancelado"}
 	}
 
-	// Executa.
+	// Executa. O classificador de risco (opcional) roda enquanto a captura
+	// de antes acontece; só ação de risco alto espera resposta do usuário.
+	resRisco := a.classificarRisco(ctx, verbo, desc)
 	antes, _, _ := a.capturar()
+	if r := a.aguardarRisco(ctx, resRisco, desc); r != nil {
+		return r
+	}
 	if verbo == "type" || verbo == "press" || verbo == "open" || verbo == "wait" {
 		// Ação que não move o ponteiro: a referência do árbitro é onde ele
 		// está agora. Sem isso, o primeiro type da sessão comparava com (0,0)

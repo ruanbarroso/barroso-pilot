@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -152,6 +153,19 @@ func rodarPilotCtx(ctx context.Context, log io.Writer, modo, audio, texto string
 		}
 		cfg.Decidir = func(ctx context.Context, fala string, es []mapa.Elemento) (int, error) {
 			return gw.Decidir(ctx, gateway.ModeloDecidir, fala, es)
+		}
+		if strings.EqualFold(pref.ClassificadorRisco, "on") {
+			cfg.Classificar = func(ctx context.Context, desc, app string) (politica.NivelRisco, string, error) {
+				resp, err := gw.Chat(ctx, gateway.ModeloDecidir, politica.SistemaRisco, politica.PedidoRisco(desc, app))
+				if err != nil {
+					return politica.RiscoBaixo, "", err
+				}
+				n, m, ok := politica.LerRisco(resp)
+				if !ok {
+					return politica.RiscoBaixo, "", errors.New("resposta do classificador ilegível")
+				}
+				return n, m, nil
+			}
 		}
 		ov := ouvido.Novo(ouvido.Config{
 			Idioma: "pt-BR",
